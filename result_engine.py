@@ -1,0 +1,300 @@
+import math
+from pathlib import Path
+from typing import Dict, List
+
+import pandas as pd
+
+from config import (
+    get_component_full_mark,
+    is_no_gpa_subject,
+    load_subject_map,
+    read_config,
+)
+from excel_store import DATA_DIR, read_workbooks
+from grades import (
+    calculate_gpa,
+    grade_name,
+    grade_point,
+    optional_subject_mark,
+)
+from pdf_reports import generate_mark_sheet
+from ranking import merit_positions
+
+
+def load_subject_codes(class_name: str) -> Dict[str, str]:
+    return load_subject_map(class_name)
+
+
+def calculate_results(
+    settings=None,
+    generate_pdfs=True,
+    data_dir=DATA_DIR,
+    output_dir=Path("."),
+    mark_sheet_dir=None,
+) -> Dict[str, object]:
+    settings = settings or read_config()
+    subjects = settings["_Subjects"]
+    mark_groups = settings["_Excel"]
+    totals = [float(value) for value in settings["_Totals"]]
+    optional_subjects = settings.get("_OptionalSubjects", subjects)
+    frames = read_workbooks(data_dir=data_dir, subjects=subjects)
+    names = frames["names"]
+
+    if "Name" not in names.columns:
+        raise ValueError("names.xlsx must contain a Name column")
+    if "Roll" not in names.columns:
+        raise ValueError("names.xlsx must contain a Roll column")
+
+    configured_count = int(settings["_StudentCount"])
+    if len(names) != configured_count:
+        raise ValueError(
+            "names.xlsx contains {} rows; configured student count is {}".format(
+                len(names), configured_count
+            )
+        )
+
+    code_to_subject = load_subject_codes(settings["Class"])
+    subject_rows = {}
+    for subject in subjects:
+        frame = frames[subject]
+        if "Roll" not in frame.columns:
+            raise ValueError("{}.xlsx must contain a Roll column".format(subject))
+        rows_by_roll = {}
+        for _, subject_row in frame.iterrows():
+            try:
+                numeric_roll = float(subject_row["Roll"])
+            except (TypeError, ValueError):
+                raise ValueError("Invalid roll in {}.xlsx".format(subject))
+            if not math.isfinite(numeric_roll) or not numeric_roll.is_integer():
+                raise ValueError("Invalid roll in {}.xlsx".format(subject))
+            roll = int(numeric_roll)
+            if roll in rows_by_roll:
+                raise ValueError("Duplicate roll {} in {}.xlsx".format(roll, subject))
+            rows_by_roll[roll] = subject_row
+        subject_rows[subject] = rows_by_roll
+
+    output_headers = ["Roll", "Name"]
+    for subject, column_string in zip(subjects, mark_groups):
+        if is_no_gpa_subject(subject):
+            continue
+        columns = [column.strip() for column in column_string.split(",") if column.strip()]
+        split_subject = (
+            subject.strip().casefold() in {"bangla", "english"}
+            and len(columns) > 1
+        )
+        if split_subject:
+            output_headers.extend(
+                "{} {}".format(subject, column) for column in columns
+            )
+            output_headers.extend(
+                ["{} Total".format(subject), "{} GPA".format(subject)]
+            )
+        else:
+            output_headers.append(subject)
+    output_headers.extend(["Total", "GPA", "Position"])
+    output_rows = [output_headers]
+    ranking_rows = []
+    student_details = []
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
+    pdf_output_dir = Path(mark_sheet_dir) if mark_sheet_dir else output_path / "mark_sheets"
+    seen_rolls = set()
+
+    for row_index in range(configured_count):
+        try:
+            numeric_roll = float(names.loc[row_index, "Roll"])
+        except (TypeError, ValueError):
+            raise ValueError("Invalid student roll in names.xlsx row {}".format(row_index + 2))
+        if not math.isfinite(numeric_roll) or not numeric_roll.is_integer():
+            raise ValueError("Invalid student roll in names.xlsx row {}".format(row_index + 2))
+        roll = int(numeric_roll)
+        if roll in seen_rolls:
+            raise ValueError("Duplicate roll {} in names.xlsx".format(roll))
+        seen_rolls.add(roll)
+        name = names.loc[row_index, "Name"]
+        if pd.isna(name) or not str(name).strip():
+            raise ValueError("Name is missing for roll {}".format(roll))
+
+        subject_gps = []
+        subject_marks = []
+        subject_output = []
+        display_marks = []
+        display_gps = []
+        gpa_marks = []
+        component_details = {}
+        optional_code = names.loc[row_index, "Optional"] if "Optional" in names.columns else None
+        optional_subject = None
+        if not pd.isna(optional_code):
+            optional_value = str(optional_code).strip()
+            try:
+                optional_subject = subjects[subjects.index(optional_value)]
+            except (TypeError, ValueError):
+                try:
+                    optional_subject = code_to_subject.get(str(int(optional_code)))
+                except (TypeError, ValueError):
+                    optional_subject = None
+        if optional_subject is None and optional_subjects:
+            raise ValueError("Optional subject is missing or invalid for roll {}".format(roll))
+        if optional_subject is not None and optional_subject not in optional_subjects:
+            raise ValueError(
+                "{} is not configured as an optional subject for roll {}".format(
+                    optional_subject, roll
+                )
+            )
+
+        optional_index = subjects.index(optional_subject) if optional_subject in subjects else None
+        gpa_optional_index = None
+
+        for subject, column_string, total in zip(subjects, mark_groups, totals):
+            frame = frames[subject]
+            if len(frame) != configured_count:
+                raise ValueError(
+                    "{}.xlsx contains {} rows; expected exactly {}".format(
+                        subject, len(frame), configured_count
+                    )
+                )
+
+            mark_row = subject_rows[subject].get(roll)
+            if mark_row is None:
+                raise ValueError("Missing roll {} in {}.xlsx".format(roll, subject))
+            columns = [column.strip() for column in column_string.split(",") if column.strip()]
+            missing_columns = [column for column in columns if column not in frame.columns]
+            if missing_columns:
+                raise ValueError(
+                    "{}.xlsx is missing columns: {}".format(
+                        subject, ", ".join(missing_columns)
+                    )
+                )
+
+            marks = []
+            for column in columns:
+                value = mark_row[column]
+                if pd.isna(value):
+                    raise ValueError(
+                        "Missing mark for roll {} in {} ({})".format(roll, subject, column)
+                    )
+                try:
+                    numeric_mark = float(value)
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        "Invalid mark for roll {} in {} ({})".format(roll, subject, column)
+                    )
+                if numeric_mark < 0:
+                    raise ValueError(
+                        "Negative mark for roll {} in {} ({})".format(roll, subject, column)
+                    )
+                component_full_mark = get_component_full_mark(
+                    settings["Class"],
+                    subject,
+                    column,
+                )
+                if component_full_mark > 0 and numeric_mark > component_full_mark:
+                    raise ValueError(
+                        "Marks exceed the full mark of {} for {} ({})".format(
+                            component_full_mark,
+                            subject,
+                            column,
+                        )
+                    )
+                marks.append(numeric_mark)
+            if sum(marks) > total:
+                raise ValueError(
+                    "Marks exceed the total of {} for roll {} in {}".format(
+                        total, roll, subject
+                    )
+                )
+
+            component_details[subject] = list(zip(columns, marks))
+            display_marks.append(sum(marks))
+            if is_no_gpa_subject(subject):
+                display_gps.append("")
+                continue
+
+            calculated_mark = sum(marks)
+            if subject == optional_subject:
+                calculated_mark = optional_subject_mark(calculated_mark)
+            subject_marks.append(calculated_mark)
+            gpa_marks.append(calculated_mark)
+            subject_gp = grade_point(marks, total)
+            subject_gps.append(subject_gp)
+            if subject == optional_subject:
+                gpa_optional_index = len(subject_gps) - 1
+            display_gps.append(grade_name(subject_gp))
+            split_subject = (
+                subject.strip().casefold() in {"bangla", "english"}
+                and len(columns) > 1
+            )
+            if split_subject:
+                subject_output.extend(marks)
+                subject_output.extend([
+                    sum(marks),
+                    "{:.2f}".format(subject_gp),
+                ])
+            else:
+                subject_output.append("{:.2f}".format(subject_gp))
+
+        gpa = calculate_gpa(subject_gps, gpa_optional_index)
+        ranking_rows.append((roll, gpa, sum(gpa_marks)))
+        student_details.append({
+            "roll": roll,
+            "name": str(name),
+            "marks": display_marks,
+            "gps": display_gps,
+            "gpa_marks": gpa_marks,
+            "total_marks": sum(subject_marks),
+            "components": component_details,
+            "gpa": gpa,
+            "optional": optional_subject,
+        })
+        output_rows.append([
+            roll,
+            str(name).title(),
+        ] + subject_output + [
+            sum(subject_marks),
+            "{:.2f}".format(gpa),
+        ])
+
+    positions = merit_positions(ranking_rows)
+    for row, detail in zip(output_rows[1:], student_details):
+        row.append(positions[detail["roll"]])
+
+    result_frame = pd.DataFrame(output_rows)
+    result_frame.to_excel(output_path / "result_sheet.xlsx", index=False, header=False)
+
+    if generate_pdfs:
+        for detail in student_details:
+            generate_mark_sheet(
+                roll=detail["roll"],
+                name=detail["name"],
+                section=settings["Section"],
+                school=settings["School"],
+                exam=settings["Exam"],
+                class_name=settings.get("Class", ""),
+                shift=settings.get("Shift", ""),
+                subjects=subjects,
+                marks=detail["marks"],
+                components=detail["components"],
+                gps=detail["gps"],
+                gpa=detail["gpa"],
+                position=positions[detail["roll"]],
+                total_marks=detail["total_marks"],
+                output_dir=pdf_output_dir,
+            )
+
+    gpa_values = [detail["gpa"] for detail in student_details]
+    pass_count = sum(gpa > 0 for gpa in gpa_values)
+    fail_count = len(gpa_values) - pass_count
+    first_detail = min(
+        student_details,
+        key=lambda item: (-item["gpa"], -sum(item["gpa_marks"]), item["roll"]),
+    )
+
+    return {
+        "passed": pass_count,
+        "failed": fail_count,
+        "pass_percentage": round(pass_count * 100 / len(gpa_values), 2) if gpa_values else 0,
+        "first_name": first_detail["name"] if first_detail else "",
+        "first_gpa": first_detail["gpa"] if first_detail else 0,
+        "gpa_five_count": sum(gpa == 5.00 for gpa in gpa_values),
+        "positions": positions,
+    }

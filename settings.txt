@@ -1,8 +1,8 @@
-School=Burimari Hasar Uddin High School
-Class=6
-Section=A
-Exam=Annual
-Number of Students=124
-Subjects=Bangla,English,Bangladesh and Global Studies,Religion and Moral Education,Mathematics,Science,Home Science,ICT
-Excel=CQ,MCQ,Second/First,Second/CQ,MCQ/CQ,MCQ/CQ,MCQ/CQ,MCQ/CQ,MCQ/CQ
-Totals=150,150,100,100,100,100,100,25
+School=Girls School
+Class=7
+Section=B
+Exam=Half Yearly
+Number of Students=5
+Subjects=Bangla,English,Mathematics,Science,Religion and Moral Education,Bangladesh and Global Studies,ICT,Agricultural Education
+Excel=cq,mcq,second/firstpaper,secondpaper/cq,mcq/cq,mcq/cq,mcq/cq,mcq/cq/cq,mcq
+Totals=150,150,100,100,100,100,50,100

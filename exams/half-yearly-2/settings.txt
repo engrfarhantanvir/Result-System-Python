@@ -1,0 +1,10 @@
+School=Kurigram High School
+Class=10
+Shift=Morning
+Section=A
+Exam=Half Yearly
+Number of Students=1
+Subjects=Bangla|English|Mathematics|Islam and Moral Education|Higher Mathematics|Physics|Chemistry|Biology|Physical Education, Health Science and Sports|Bangladesh and Global Studies|Information and Communication Technology (ICT)|Career Education
+Excel=1st Paper CQ,1st Paper MCQ,2nd Paper CQ,2nd Paper MCQ/1st Paper Written,2nd Paper Written/written,mcq/written,mcq/written,mcq,practical/written,mcq,practical/written,mcq,practical/written,mcq,practical/practical/written,mcq/mcq,practical/practical
+Totals=200,200,100,100,100,100,100,100,50,100,50,50
+Optional Subjects=Bangla|English|Mathematics|Islam and Moral Education|Higher Mathematics|Physics|Chemistry|Biology|Bangladesh and Global Studies|Information and Communication Technology (ICT)
