@@ -5,7 +5,15 @@ from pathlib import Path
 import pandas as pd
 
 from config import read_config
-from exam_store import create_exam, update_exam
+from exam_store import (
+    archive_exam,
+    create_exam,
+    delete_exam,
+    list_archived_exams,
+    list_exams,
+    restore_exam,
+    update_exam,
+)
 
 
 class ExamStoreTests(unittest.TestCase):
@@ -23,9 +31,10 @@ class ExamStoreTests(unittest.TestCase):
             values = {
                 "School": "Test School",
                 "Class": "10",
+                "Group": "Science",
                 "Shift": "Morning",
                 "Section": "A",
-                "Exam": "Class 10 Exam",
+                "Exam": "Half Yearly",
                 "Number of Students": "2",
                 "Subjects": ",".join(subjects),
                 "Excel": (
@@ -41,9 +50,14 @@ class ExamStoreTests(unittest.TestCase):
 
             exam_path = create_exam(values, exams_dir=Path(directory) / "exams")
 
+            self.assertEqual(
+                exam_path.name,
+                "class10-science-a-half-yearly-morning",
+            )
             settings = read_config(exam_path / "settings.txt")
             self.assertEqual(len(settings["_Subjects"]), len(settings["_Excel"]))
             self.assertEqual(len(settings["_Subjects"]), len(settings["_Totals"]))
+            self.assertEqual(settings["Group"], "Science")
     def test_update_creates_settings_when_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             exam_path = Path(directory) / "exams" / "legacy-exam"
@@ -115,8 +129,8 @@ class ExamStoreTests(unittest.TestCase):
             second = create_exam(values, exams_dir=root)
 
             self.assertNotEqual(first, second)
-            self.assertEqual(first.name, "annual-exam")
-            self.assertEqual(second.name, "annual-exam-2")
+            self.assertEqual(first.name, "class8-a-annual-exam-morning")
+            self.assertEqual(second.name, "class8-a-annual-exam-morning-2")
 
     def test_edit_preserves_matching_entries_and_archives_original_workbooks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -161,8 +175,8 @@ class ExamStoreTests(unittest.TestCase):
                 "Student Two",
             ])
             self.assertEqual(updated_names["Roll"].tolist(), [1, 2, 3])
-            self.assertEqual(updated_bangla["written"].iloc[:2].tolist(), [80, 70])
-            self.assertTrue(pd.isna(updated_bangla["mcq"].iloc[0]))
+            self.assertEqual(updated_bangla["Written"].iloc[:2].tolist(), [80, 70])
+            self.assertTrue(pd.isna(updated_bangla["Mcq"].iloc[0]))
             self.assertTrue((data_dir / "english.xlsx").is_file())
             self.assertIsNotNone(archive_path)
             archived_bangla = pd.read_excel(archive_path / "bangla.xlsx")
@@ -213,6 +227,103 @@ class ExamStoreTests(unittest.TestCase):
                 "Student Two",
             ])
             self.assertEqual(archived_marks["written"].tolist(), [80, 70])
+
+    def test_archive_and_restore_preserves_exam_files_and_avoids_name_collision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exam_root = Path(directory) / "exams"
+            exam_path = exam_root / "class8-a-annual"
+            data_dir = exam_path / "data"
+            data_dir.mkdir(parents=True)
+            (exam_path / "settings.txt").write_text("Exam: Annual\n", encoding="utf-8")
+            (data_dir / "marks.xlsx").write_text("preserved", encoding="utf-8")
+
+            archived_path = archive_exam(exam_path, exams_dir=exam_root)
+
+            self.assertFalse(exam_path.exists())
+            self.assertEqual(list_exams(exam_root), [])
+            self.assertEqual(list_archived_exams(exam_root), [archived_path])
+            self.assertEqual(
+                (archived_path / "data" / "marks.xlsx").read_text(encoding="utf-8"),
+                "preserved",
+            )
+
+            exam_path.mkdir()
+            (exam_path / "settings.txt").write_text(
+                "Exam: New Annual\n",
+                encoding="utf-8",
+            )
+            restored_path = restore_exam(archived_path, exams_dir=exam_root)
+
+            self.assertEqual(restored_path.name, "class8-a-annual-2")
+            self.assertEqual(list_archived_exams(exam_root), [])
+            self.assertIn(restored_path, list_exams(exam_root))
+            self.assertEqual(
+                (restored_path / "data" / "marks.xlsx").read_text(encoding="utf-8"),
+                "preserved",
+            )
+
+    def test_delete_removes_only_selected_active_or_archived_exam(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exam_root = Path(directory) / "exams"
+            active_exam = exam_root / "active-exam"
+            other_exam = exam_root / "other-exam"
+            archived_exam = exam_root / "_archived" / "archived-exam"
+            for exam_path in (active_exam, other_exam, archived_exam):
+                exam_path.mkdir(parents=True)
+                (exam_path / "settings.txt").write_text(
+                    "Exam: Example\n",
+                    encoding="utf-8",
+                )
+                (exam_path / "result_sheet.xlsx").write_text(
+                    "result",
+                    encoding="utf-8",
+                )
+
+            delete_exam(active_exam, exams_dir=exam_root)
+            delete_exam(archived_exam, exams_dir=exam_root)
+
+            self.assertFalse(active_exam.exists())
+            self.assertFalse(archived_exam.exists())
+            self.assertTrue(other_exam.exists())
+            self.assertEqual(list_exams(exam_root), [other_exam])
+            self.assertEqual(list_archived_exams(exam_root), [])
+
+    def test_delete_rejects_exam_folders_outside_managed_locations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exam_root = Path(directory) / "exams"
+            outside_exam = Path(directory) / "outside-exam"
+            outside_exam.mkdir()
+            (outside_exam / "settings.txt").write_text(
+                "Exam: Outside\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(ValueError):
+                delete_exam(outside_exam, exams_dir=exam_root)
+
+            self.assertTrue(outside_exam.exists())
+
+    def test_archive_container_cannot_be_archived_or_deleted_as_an_exam(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exam_root = Path(directory) / "exams"
+            archive_root = exam_root / "_archived"
+            archived_exam = archive_root / "archived-exam"
+            archived_exam.mkdir(parents=True)
+            (archive_root / "settings.txt").write_text(
+                "Not an exam\n",
+                encoding="utf-8",
+            )
+            (archived_exam / "settings.txt").write_text(
+                "Exam: Archived\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(ValueError):
+                archive_exam(archive_root, exams_dir=exam_root)
+            with self.assertRaises(ValueError):
+                delete_exam(archive_root, exams_dir=exam_root)
+
+            self.assertTrue(archived_exam.exists())
 
 
 if __name__ == "__main__":

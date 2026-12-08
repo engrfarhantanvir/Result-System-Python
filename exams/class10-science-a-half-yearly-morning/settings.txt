@@ -1,0 +1,12 @@
+School=Kurigram High School
+School Address=College Para, Kurigram
+Class=10
+Group=Science
+Shift=Morning
+Section=A
+Exam=Half Yearly
+Number of Students=1
+Subjects=Bangla|English|Mathematics|Islam and Moral Education|Higher Mathematics|Physics|Chemistry|Biology|Phy. Edu. Health Sci. & Sports|Bangladesh & Global Studies|ICT|Career Education
+Excel=1st Paper CQ,1st Paper MCQ,2nd Paper CQ,2nd Paper MCQ/1st Paper Written,2nd Paper Written/written,mcq/written,mcq/written,mcq,practical/written,mcq,practical/written,mcq,practical/written,mcq,practical/CA/written,mcq/mcq,practical/CA
+Totals=200,200,100,100,100,100,100,100,50,100,50,50
+4th Subjects=Higher Mathematics|Biology

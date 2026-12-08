@@ -1,4 +1,5 @@
 pandas
-fpdf
 openpyxl
 ttkbootstrap
+python-docx
+pywin32; platform_system == "Windows"

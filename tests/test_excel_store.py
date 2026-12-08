@@ -4,10 +4,108 @@ from pathlib import Path
 
 import pandas as pd
 
-from excel_store import create_workbooks, entry_status
+from excel_store import (
+    create_workbooks,
+    entry_status,
+    read_workbooks,
+    subject_filename,
+    update_workbooks,
+)
 
 
 class ExcelStoreTests(unittest.TestCase):
+    def test_religion_subjects_share_religion_workbook_name(self):
+        for subject in (
+            "Religion",
+            "Islam and Moral Education",
+            "Hindu Religion and Moral Education",
+            "Buddhist Religion and Moral Education",
+            "Christian Religion and Moral Education",
+        ):
+            with self.subTest(subject=subject):
+                self.assertEqual(subject_filename(subject), "religion.xlsx")
+
+    def test_subject_workbook_name_uses_full_subject_name(self):
+        self.assertEqual(
+            subject_filename("Physical Education, Health Science and Sports"),
+            "physical_education,_health_science_and_sports.xlsx",
+        )
+
+    def test_create_workbooks_names_religion_input_file_religion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            create_workbooks(
+                data_dir=data_dir,
+                subjects=["Islam and Moral Education"],
+                mark_columns=["written,mcq"],
+                student_count=1,
+            )
+
+            self.assertTrue((data_dir / "religion.xlsx").exists())
+            self.assertFalse((data_dir / "islam_and_moral_education.xlsx").exists())
+            self.assertEqual(
+                list(pd.read_excel(data_dir / "names.xlsx").columns),
+                ["Roll", "Name", "4th Subject"],
+            )
+            self.assertEqual(
+                list(pd.read_excel(data_dir / "religion.xlsx").columns),
+                ["Roll", "Written", "Mcq"],
+            )
+            frames = read_workbooks(
+                data_dir,
+                subjects=["Islam and Moral Education"],
+            )
+            self.assertEqual(
+                list(frames["Islam and Moral Education"].columns),
+                ["Roll", "written", "mcq"],
+            )
+
+    def test_update_migrates_legacy_religion_workbook_and_preserves_marks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            pd.DataFrame({
+                "Roll": [1],
+                "Name": ["Student One"],
+                "Optional": ["Islam and Moral Education"],
+            }).to_excel(data_dir / "names.xlsx", index=False)
+            legacy_path = data_dir / "islam_and_moral_education.xlsx"
+            pd.DataFrame({
+                "Roll": [1],
+                "written": [62],
+                "mcq": [28],
+            }).to_excel(legacy_path, index=False)
+
+            archive_path = update_workbooks(
+                data_dir=data_dir,
+                subjects=["Islam and Moral Education"],
+                mark_columns=["written,mcq"],
+                student_count=1,
+                optional_subjects=["Islam and Moral Education"],
+            )
+
+            updated_names = pd.read_excel(data_dir / "names.xlsx")
+            self.assertEqual(
+                list(updated_names.columns),
+                ["Roll", "Name", "4th Subject"],
+            )
+            self.assertEqual(
+                updated_names.loc[0, "4th Subject"],
+                "Islam and Moral Education",
+            )
+            self.assertFalse(legacy_path.exists())
+            self.assertTrue((archive_path / legacy_path.name).exists())
+            self.assertEqual(
+                list(pd.read_excel(data_dir / "religion.xlsx").columns),
+                ["Roll", "Written", "Mcq"],
+            )
+            frames = read_workbooks(
+                data_dir,
+                subjects=["Islam and Moral Education"],
+            )
+            marks = frames["Islam and Moral Education"]
+            self.assertEqual(marks.loc[0, "written"], 62)
+            self.assertEqual(marks.loc[0, "mcq"], 28)
+
     def test_status_checks_complete_marks_names_optional_and_totals(self):
         with tempfile.TemporaryDirectory() as directory:
             data_dir = Path(directory)
@@ -21,7 +119,7 @@ class ExcelStoreTests(unittest.TestCase):
             pd.DataFrame({
                 "Roll": [1, 2],
                 "Name": ["Student One", "Student Two"],
-                "Optional": ["Bangla", "Bangla"],
+                "4th Subject": ["Bangla", "Bangla"],
             }).to_excel(data_dir / "names.xlsx", index=False)
             pd.DataFrame({
                 "Roll": [1, 2],
@@ -70,7 +168,7 @@ class ExcelStoreTests(unittest.TestCase):
             )
 
             self.assertTrue(messages[1].startswith("Names:"))
-            self.assertIn("choose an optional subject", messages[1])
+            self.assertIn("choose a 4th subject", messages[1])
 
 
 if __name__ == "__main__":

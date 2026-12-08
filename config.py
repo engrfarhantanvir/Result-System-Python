@@ -1,30 +1,87 @@
 import math
+import re
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 
 SETTINGS_PATH = Path("settings.txt")
 MARK_DISTRIBUTION_PATH = Path("mark_distribution.xlsx")
 
-NO_GPA_SUBJECT_NAMES = {
-    "Physical Education, Health Science and Sports",
-    "Career Education",
-}
+GROUP_OPTIONS = ("Science", "Commerce", "Humanities")
+
+
+def group_options(class_name: str):
+    if str(class_name).strip() in {"9", "10"}:
+        return GROUP_OPTIONS
+    return ()
+
+
+def _subject_name_key(subject: str) -> str:
+    words = re.findall(r"[a-z0-9]+", str(subject).casefold().replace("&", " and "))
+    abbreviations = {"phy": "physical", "edu": "education", "sci": "science"}
+    return " ".join(
+        abbreviations[word] if word in abbreviations else word
+        for word in words
+    )
+
+
+def _continuous_assessment_subject_names():
+    try:
+        path = MARK_DISTRIBUTION_PATH.resolve()
+        modified_ns = path.stat().st_mtime_ns
+    except OSError:
+        return frozenset()
+    return _load_continuous_assessment_subject_names(str(path), modified_ns)
+
+
+@lru_cache(maxsize=4)
+def _load_continuous_assessment_subject_names(path: str, modified_ns: int):
+    import pandas as pd
+
+    try:
+        if Path(path).stat().st_mtime_ns != modified_ns:
+            return _continuous_assessment_subject_names()
+    except OSError:
+        return frozenset()
+
+    try:
+        with pd.ExcelFile(path) as workbook:
+            sheets = workbook.sheet_names
+    except (OSError, ValueError):
+        return frozenset()
+
+    subject_names = set()
+    for class_name in sheets:
+        frame = _load_distribution_frame(str(class_name))
+        if frame is None or "Type" not in frame.columns:
+            continue
+        continuous_assessment = (
+            frame["Type"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.casefold()
+            .eq("continuous assessment")
+        )
+        subject_names.update(
+            _subject_name_key(name)
+            for name in frame.loc[continuous_assessment, "Subject Name"].dropna()
+        )
+    return frozenset(subject_names)
 
 
 def is_no_gpa_subject(subject: str) -> bool:
-    return str(subject).strip().casefold() in {
-        item.casefold() for item in NO_GPA_SUBJECT_NAMES
-    }
+    return _subject_name_key(subject) in _continuous_assessment_subject_names()
 
 
-def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
+def _load_distribution_frame(class_name: str):
     try:
         import pandas as pd
 
         frame = pd.read_excel(MARK_DISTRIBUTION_PATH, sheet_name=str(class_name).strip())
     except (OSError, ValueError):
-        return {}
+        return None
 
     required = {
         "Subject Name",
@@ -35,6 +92,53 @@ def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
         "Practical",
     }
     if not required.issubset(frame.columns):
+        return None
+    return frame
+
+
+def _group_category(group: str) -> str:
+    normalized_group = str(group).strip().casefold()
+    categories = {
+        "science": "Science Group",
+        "commerce": "Business Studies Group",
+        "business studies": "Business Studies Group",
+        "humanities": "Humanities (Arts) Group",
+        "humanities (arts)": "Humanities (Arts) Group",
+    }
+    return categories.get(normalized_group, "")
+
+
+def _filtered_subject_rows(frame, class_name: str, group: str):
+    category_column = "Group / Category"
+    if category_column not in frame.columns or not group:
+        return frame
+
+    selected_category = _group_category(group)
+    if not selected_category:
+        return frame
+
+    categories = frame[category_column].fillna("").astype(str).str.strip()
+    if str(class_name).strip() == "9":
+        visible_categories = {
+            "all groups",
+            "compulsory (all groups)",
+            "compulsory (continuous assessment)",
+            selected_category.casefold(),
+            "optional / 4th subject",
+        }
+    else:
+        visible_categories = {
+            "all groups",
+            selected_category.casefold(),
+        }
+    return frame[categories.str.casefold().isin(visible_categories)]
+
+
+def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
+    import pandas as pd
+
+    frame = _load_distribution_frame(class_name)
+    if frame is None:
         return {}
 
     distribution = {}
@@ -60,6 +164,7 @@ def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
 
         entry = distribution.setdefault(key, {
             "subject_code": int(row["Subject Code"]),
+            "type": str(row.get("Type", "")).strip(),
             "total": 0.0,
             "components": {},
             "papers": {},
@@ -67,6 +172,7 @@ def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
         theory = float(row["Written / Theory"]) if not pd.isna(row["Written / Theory"]) else 0.0
         mcq = float(row["MCQ"]) if not pd.isna(row["MCQ"]) else 0.0
         practical = float(row["Practical"]) if not pd.isna(row["Practical"]) else 0.0
+        ca = float(row["CA"]) if "CA" in row and not pd.isna(row["CA"]) else 0.0
         total = float(row["Total Marks"]) if not pd.isna(row["Total Marks"]) else 0.0
 
         paper_distribution = {}
@@ -76,6 +182,8 @@ def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
             paper_distribution["MCQ"] = mcq
         if practical > 0:
             paper_distribution["Practical"] = practical
+        if str(row.get("Type", "")).strip().casefold() == "continuous assessment":
+            paper_distribution["CA"] = ca
 
         if paper:
             entry["papers"][paper] = paper_distribution
@@ -86,7 +194,35 @@ def load_mark_distribution(class_name: str) -> Dict[str, Dict[str, object]]:
     return distribution
 
 
-def load_subject_map(class_name: str) -> Dict[str, str]:
+def get_subject_distribution(class_name: str, subject: str) -> Dict[str, object]:
+    subject_key = _subject_name_key(subject)
+    for name, distribution in load_mark_distribution(class_name).items():
+        if _subject_name_key(name) == subject_key:
+            return distribution
+    return {}
+
+
+def load_subject_map(class_name: str, group: Optional[str] = None) -> Dict[str, str]:
+    if group and str(class_name).strip() in {"9", "10"}:
+        frame = _load_distribution_frame(class_name)
+        if frame is not None:
+            frame = _filtered_subject_rows(frame, class_name, group)
+            visible_subjects = set()
+            paper_subjects = {
+                "Bangla 1st Paper": "Bangla",
+                "Bangla 2nd Paper": "Bangla",
+                "English 1st Paper": "English",
+                "English 2nd Paper": "English",
+            }
+            for subject_name in frame["Subject Name"]:
+                name = str(subject_name).strip()
+                visible_subjects.add(paper_subjects.get(name, name))
+            return {
+                str(entry["subject_code"]): subject_name
+                for subject_name, entry in load_mark_distribution(class_name).items()
+                if subject_name in visible_subjects
+            }
+
     distribution = load_mark_distribution(class_name)
     code_to_name = {}
     for subject_name, entry in distribution.items():
@@ -112,8 +248,80 @@ def load_subject_map(class_name: str) -> Dict[str, str]:
             "155": "Work and Life Oriented Education",
         }
     return code_to_name
+
+
+def load_fourth_subject_map(
+    class_name: str,
+    group: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    frame = _load_distribution_frame(class_name)
+    if frame is None:
+        return None
+
+    if "4th Subject or not" in frame.columns:
+        is_fourth = (
+            frame["4th Subject or not"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.casefold()
+            .eq("optional / 4th subject")
+        )
+        eligible_rows = frame[is_fourth]
+        if group and str(class_name).strip() in {"9", "10"}:
+            categories = (
+                eligible_rows["Group / Category"]
+                .fillna("")
+                .astype(str)
+                .str.strip()
+            )
+            visible_categories = {
+                "all groups",
+                _group_category(group).casefold(),
+            }
+            eligible_rows = eligible_rows[categories.str.casefold().isin(visible_categories)]
+    elif "Group / Category" in frame.columns:
+        categories = (
+            frame["Group / Category"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.casefold()
+        )
+        if str(class_name).strip() in {"9", "10"}:
+            eligible_names = {
+                "agriculture studies",
+                "home science",
+                "arts and crafts",
+                "music",
+            }
+            if str(group).strip().casefold() == "science":
+                eligible_names.update({"biology", "higher mathematics"})
+
+            visible_categories = {"all groups"}
+            group_category = _group_category(group).casefold()
+            if group_category:
+                visible_categories.add(group_category)
+
+            subject_names = frame["Subject Name"].map(_subject_name_key)
+            eligible_rows = frame[
+                subject_names.isin(eligible_names)
+                & categories.isin(visible_categories)
+            ]
+        else:
+            eligible_rows = frame[categories.eq("optional / 4th subject")]
+    else:
+        return None
+
+    return {
+        str(int(row["Subject Code"])): str(row["Subject Name"]).strip()
+        for _, row in eligible_rows.iterrows()
+        if str(row["Subject Name"]).strip()
+    }
+
+
 def get_component_full_mark(class_name: str, subject: str, column_name: str) -> float:
-    distribution = load_mark_distribution(class_name).get(subject, {})
+    distribution = get_subject_distribution(class_name, subject)
     if not distribution:
         return 0.0
 
@@ -140,6 +348,8 @@ def get_component_full_mark(class_name: str, subject: str, column_name: str) -> 
         return float(components.get("MCQ", 0.0))
     if "practical" in normalized_column:
         return float(components.get("Practical", 0.0))
+    if normalized_column == "ca":
+        return float(components.get("CA", 0.0))
     return 0.0
 
 
@@ -180,7 +390,10 @@ def read_config(path=SETTINGS_PATH) -> Dict[str, str]:
     ]
     mark_groups = [item.strip() for item in settings["Excel"].split("/") if item.strip()]
     totals = [item.strip() for item in settings["Totals"].split(",") if item.strip()]
-    optional_value = settings.get("Optional Subjects", "|".join(subjects))
+    optional_value = settings.get(
+        "4th Subjects",
+        settings.get("Optional Subjects", "|".join(subjects)),
+    )
     optional_separator = "|" if "|" in optional_value else ","
     optional_subjects = [
         item.strip()
@@ -198,7 +411,7 @@ def read_config(path=SETTINGS_PATH) -> Dict[str, str]:
     unknown_optional = sorted(set(optional_subjects) - set(subjects))
     if unknown_optional:
         raise ValueError(
-            "Optional subjects must be selected subjects: {}".format(
+            "4th subjects must be selected subjects: {}".format(
                 ", ".join(unknown_optional)
             )
         )
@@ -215,6 +428,17 @@ def read_config(path=SETTINGS_PATH) -> Dict[str, str]:
     settings["_StudentCount"] = int(settings["Number of Students"])
     if settings["_StudentCount"] <= 0:
         raise ValueError("Number of Students must be greater than zero")
+    group_value = settings.get("Group", "").strip()
+    canonical_groups = {group.casefold(): group for group in GROUP_OPTIONS}
+    if group_value and group_value.casefold() not in canonical_groups:
+        raise ValueError(
+            "Group must be Science, Commerce, or Humanities"
+        )
+    group = canonical_groups.get(group_value.casefold(), "")
+    if group and not group_options(settings["Class"]):
+        raise ValueError("Group must be empty for classes 6 to 8")
+    settings["Group"] = group
+    settings["School Address"] = settings.get("School Address", "").strip()
     return settings
 
 

@@ -17,12 +17,112 @@ from grades import (
     grade_point,
     optional_subject_mark,
 )
-from pdf_reports import generate_mark_sheet
+from pdf_reports import WordPdfConverter, generate_mark_sheet
 from ranking import merit_positions
 
 
 def load_subject_codes(class_name: str) -> Dict[str, str]:
     return load_subject_map(class_name)
+
+
+def load_calculation_summary(result_sheet_path: Path) -> Dict[str, object]:
+    result_frame = pd.read_excel(result_sheet_path, header=None)
+    if result_frame.empty:
+        raise ValueError("The saved result sheet is empty.")
+
+    column_indexes = {
+        str(value).strip(): index
+        for index, value in enumerate(result_frame.iloc[0].tolist())
+    }
+    required_columns = ("Roll", "Name", "Total", "GPA", "Position")
+    missing_columns = [
+        column for column in required_columns if column not in column_indexes
+    ]
+    if missing_columns:
+        raise ValueError(
+            "The saved result sheet is missing columns: {}".format(
+                ", ".join(missing_columns)
+            )
+        )
+
+    students = []
+    positions = {}
+    for row_index, row in result_frame.iloc[1:].iterrows():
+        roll_value = row.iloc[column_indexes["Roll"]]
+        if pd.isna(roll_value):
+            continue
+        try:
+            roll_number = float(roll_value)
+            total_marks = float(row.iloc[column_indexes["Total"]])
+            gpa = float(row.iloc[column_indexes["GPA"]])
+            position_number = float(row.iloc[column_indexes["Position"]])
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                "The saved result sheet has invalid data in row {}.".format(
+                    row_index + 1
+                )
+            ) from error
+        if (
+            not all(math.isfinite(value) for value in (
+                roll_number,
+                total_marks,
+                gpa,
+                position_number,
+            ))
+            or not roll_number.is_integer()
+            or not position_number.is_integer()
+        ):
+            raise ValueError(
+                "The saved result sheet has invalid data in row {}.".format(
+                    row_index + 1
+                )
+            )
+
+        roll = int(roll_number)
+        position = int(position_number)
+        if roll in positions:
+            raise ValueError(
+                "The saved result sheet contains duplicate roll {}.".format(roll)
+            )
+        name_value = row.iloc[column_indexes["Name"]]
+        name = "" if pd.isna(name_value) else str(name_value)
+        student = {
+            "position": position,
+            "roll": roll,
+            "name": name,
+            "gpa": gpa,
+            "total_marks": (
+                int(total_marks) if total_marks.is_integer() else total_marks
+            ),
+        }
+        positions[roll] = position
+        students.append(student)
+
+    ranked_students = sorted(
+        students,
+        key=lambda student: (student["position"], student["roll"]),
+    )
+    grade_distribution = {}
+    for student in students:
+        grade = grade_name(student["gpa"])
+        grade_distribution[grade] = grade_distribution.get(grade, 0) + 1
+
+    gpa_values = [student["gpa"] for student in students]
+    passed = sum(gpa > 0 for gpa in gpa_values)
+    failed = len(gpa_values) - passed
+    first_student = ranked_students[0] if ranked_students else None
+    return {
+        "passed": passed,
+        "failed": failed,
+        "pass_percentage": round(passed * 100 / len(gpa_values), 2) if gpa_values else 0,
+        "grade_distribution": grade_distribution,
+        "top_students": ranked_students[:3],
+        "first_name": first_student["name"] if first_student else "",
+        "first_roll": first_student["roll"] if first_student else None,
+        "first_gpa": first_student["gpa"] if first_student else 0,
+        "gpa_five_count": sum(gpa == 5.00 for gpa in gpa_values),
+        "positions": positions,
+    }
 
 
 def calculate_results(
@@ -54,6 +154,14 @@ def calculate_results(
         )
 
     code_to_subject = load_subject_codes(settings["Class"])
+    fourth_subject_column = next(
+        (
+            column
+            for column in ("4th Subject", "Optional")
+            if column in names.columns
+        ),
+        None,
+    )
     subject_rows = {}
     for subject in subjects:
         frame = frames[subject]
@@ -122,7 +230,11 @@ def calculate_results(
         display_gps = []
         gpa_marks = []
         component_details = {}
-        optional_code = names.loc[row_index, "Optional"] if "Optional" in names.columns else None
+        optional_code = (
+            names.loc[row_index, fourth_subject_column]
+            if fourth_subject_column is not None
+            else None
+        )
         optional_subject = None
         if not pd.isna(optional_code):
             optional_value = str(optional_code).strip()
@@ -134,10 +246,10 @@ def calculate_results(
                 except (TypeError, ValueError):
                     optional_subject = None
         if optional_subject is None and optional_subjects:
-            raise ValueError("Optional subject is missing or invalid for roll {}".format(roll))
+            raise ValueError("4th subject is missing or invalid for roll {}".format(roll))
         if optional_subject is not None and optional_subject not in optional_subjects:
             raise ValueError(
-                "{} is not configured as an optional subject for roll {}".format(
+                "{} is not configured as a 4th subject for roll {}".format(
                     optional_subject, roll
                 )
             )
@@ -262,38 +374,61 @@ def calculate_results(
     result_frame.to_excel(output_path / "result_sheet.xlsx", index=False, header=False)
 
     if generate_pdfs:
-        for detail in student_details:
-            generate_mark_sheet(
-                roll=detail["roll"],
-                name=detail["name"],
-                section=settings["Section"],
-                school=settings["School"],
-                exam=settings["Exam"],
-                class_name=settings.get("Class", ""),
-                shift=settings.get("Shift", ""),
-                subjects=subjects,
-                marks=detail["marks"],
-                components=detail["components"],
-                gps=detail["gps"],
-                gpa=detail["gpa"],
-                position=positions[detail["roll"]],
-                total_marks=detail["total_marks"],
-                output_dir=pdf_output_dir,
-            )
+        with WordPdfConverter() as converter:
+            for detail in student_details:
+                generate_mark_sheet(
+                    roll=detail["roll"],
+                    name=detail["name"],
+                    section=settings["Section"],
+                    school=settings["School"],
+                    school_address=settings.get("School Address", ""),
+                    exam=settings["Exam"],
+                    class_name=settings.get("Class", ""),
+                    shift=settings.get("Shift", ""),
+                    group=settings.get("Group", ""),
+                    subjects=subjects,
+                    marks=detail["marks"],
+                    components=detail["components"],
+                    gps=detail["gps"],
+                    gpa=detail["gpa"],
+                    position=positions[detail["roll"]],
+                    total_marks=detail["total_marks"],
+                    optional_subject=detail["optional"],
+                    output_dir=pdf_output_dir,
+                    converter=converter,
+                )
 
     gpa_values = [detail["gpa"] for detail in student_details]
+    grade_distribution = {}
+    for gpa in gpa_values:
+        grade = grade_name(gpa)
+        grade_distribution[grade] = grade_distribution.get(grade, 0) + 1
     pass_count = sum(gpa > 0 for gpa in gpa_values)
     fail_count = len(gpa_values) - pass_count
-    first_detail = min(
+    ranked_students = sorted(
         student_details,
-        key=lambda item: (-item["gpa"], -sum(item["gpa_marks"]), item["roll"]),
+        key=lambda item: positions[item["roll"]],
     )
+    first_detail = ranked_students[0] if ranked_students else None
+    top_students = [
+        {
+            "position": positions[detail["roll"]],
+            "roll": detail["roll"],
+            "name": detail["name"],
+            "gpa": detail["gpa"],
+            "total_marks": detail["total_marks"],
+        }
+        for detail in ranked_students[:3]
+    ]
 
     return {
         "passed": pass_count,
         "failed": fail_count,
         "pass_percentage": round(pass_count * 100 / len(gpa_values), 2) if gpa_values else 0,
+        "grade_distribution": grade_distribution,
+        "top_students": top_students,
         "first_name": first_detail["name"] if first_detail else "",
+        "first_roll": first_detail["roll"] if first_detail else None,
         "first_gpa": first_detail["gpa"] if first_detail else 0,
         "gpa_five_count": sum(gpa == 5.00 for gpa in gpa_values),
         "positions": positions,

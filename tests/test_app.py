@@ -1,7 +1,11 @@
 import unittest
 
 from app import (
+    _data_check_item,
+    capitalize_mark_column_initials,
     combine_paper_columns,
+    _collapse_religion_subjects,
+    _subject_picker_label,
     load_subject_map,
     setup_subject_configuration,
     split_paper_columns,
@@ -9,6 +13,29 @@ from app import (
 
 
 class AppTests(unittest.TestCase):
+    def test_data_check_item_separates_status_from_details(self):
+        self.assertEqual(
+            _data_check_item("All data is present in Career Education"),
+            ("Career Education", "All required entries are present.", True),
+        )
+        self.assertEqual(
+            _data_check_item("Names: 4th subject is not configured in row 2"),
+            ("Names", "4th subject is not configured in row 2", False),
+        )
+
+    def test_mark_column_display_capitalizes_initials_without_changing_acronyms(self):
+        self.assertEqual(
+            capitalize_mark_column_initials("written,mcq,practical"),
+            "Written | Mcq | Practical",
+        )
+        self.assertEqual(
+            capitalize_mark_column_initials(
+                "1st Paper CQ,1st Paper MCQ,2nd Paper MCQ"
+            ),
+            "1st Paper CQ | 1st Paper MCQ | 2nd Paper MCQ",
+        )
+        self.assertEqual(capitalize_mark_column_initials("CA"), "CA")
+
     def test_class_8_subject_map_loads(self):
         code_to_name, name_to_code = load_subject_map("8")
         self.assertEqual(code_to_name["101"], "Bangla")
@@ -23,6 +50,47 @@ class AppTests(unittest.TestCase):
             code_to_name.values(),
         )
         self.assertIn("Career Education", code_to_name.values())
+
+    def test_religion_options_collapse_to_one_picker_item(self):
+        subjects = {
+            "101": "Bangla",
+            "111": "Islam and Moral Education",
+            "112": "Hindu Religion and Moral Education",
+            "113": "Buddhist Religion and Moral Education",
+            "114": "Christian Religion and Moral Education",
+        }
+
+        collapsed = _collapse_religion_subjects(subjects)
+        self.assertEqual(collapsed, {
+            "101": "Bangla",
+            "111": "Islam and Moral Education",
+        })
+        self.assertEqual(
+            _subject_picker_label("111", collapsed["111"], False),
+            "☐ Religion",
+        )
+
+        selected_hindu = _collapse_religion_subjects(
+            subjects,
+            "Hindu Religion and Moral Education",
+        )
+        self.assertEqual(
+            selected_hindu["112"],
+            "Hindu Religion and Moral Education",
+        )
+        self.assertEqual(
+            _subject_picker_label("112", selected_hindu["112"], True),
+            "✓ Religion",
+        )
+        self.assertEqual(
+            _subject_picker_label(
+                "127",
+                "Biology",
+                False,
+                is_fourth_subject=True,
+            ),
+            "☐ 127 Biology (4th Subject)",
+        )
 
     def test_bangla_paper_columns_are_split_and_combined(self):
         first, second = split_paper_columns(
@@ -54,6 +122,22 @@ class AppTests(unittest.TestCase):
             "1st Paper CQ,1st Paper MCQ,2nd Paper CQ,2nd Paper MCQ",
         )
         self.assertEqual(bangla_total, 200.0)
+
+        career_columns, career_total = setup_subject_configuration(
+            "10",
+            "Career Education",
+        )
+        self.assertEqual(career_columns, "CA")
+        self.assertEqual(career_total, 50.0)
+
+        physical_education_columns, physical_education_total = (
+            setup_subject_configuration(
+                "10",
+                "Physical Education, Health Science and Sports",
+            )
+        )
+        self.assertEqual(physical_education_columns, "CA")
+        self.assertEqual(physical_education_total, 50.0)
 
     def test_selected_subject_configuration_keeps_equal_list_counts(self):
         subjects = ["Bangla", "Physics", "Mathematics"]

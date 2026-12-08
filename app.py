@@ -1,20 +1,32 @@
 import os
 import subprocess
 import tkinter as tk
+from datetime import datetime
 from tkinter import messagebox
 from tkinter import ttk
 
 import ttkbootstrap as ttkb
 
 from config import (
-    is_no_gpa_subject,
+    GROUP_OPTIONS,
+    get_subject_distribution,
+    group_options,
+    load_fourth_subject_map,
     load_mark_distribution,
     load_subject_map as load_distribution_subject_map,
     read_config,
 )
 from excel_store import entry_status
-from exam_store import create_exam, list_exams, update_exam
-from result_engine import calculate_results
+from exam_store import (
+    archive_exam,
+    create_exam,
+    delete_exam,
+    list_archived_exams,
+    list_exams,
+    restore_exam,
+    update_exam,
+)
+from result_engine import calculate_results, load_calculation_summary
 
 
 COLORS = {
@@ -32,9 +44,81 @@ COLORS = {
     "text": "#243746",
 }
 
+_RELIGION_SUBJECTS = {
+    "Islam and Moral Education",
+    "Hindu Religion and Moral Education",
+    "Buddhist Religion and Moral Education",
+    "Christian Religion and Moral Education",
+}
 
-def load_subject_map(class_name):
-    code_to_name = load_distribution_subject_map(class_name)
+
+def _is_religion_subject(subject):
+    return str(subject).strip().casefold() in {
+        name.casefold() for name in _RELIGION_SUBJECTS
+    }
+
+
+def _collapse_religion_subjects(code_to_name, preferred_subject=None):
+    religion_entries = [
+        (code, name)
+        for code, name in code_to_name.items()
+        if _is_religion_subject(name)
+    ]
+    if not religion_entries:
+        return dict(code_to_name)
+
+    preferred_name = str(preferred_subject or "").strip().casefold()
+    religion_entry = next(
+        (
+            entry for entry in religion_entries
+            if entry[1].casefold() == preferred_name
+        ),
+        None,
+    )
+    if religion_entry is None:
+        religion_entry = next(
+            (
+                entry for entry in religion_entries
+                if entry[1] == "Islam and Moral Education"
+            ),
+            religion_entries[0],
+        )
+
+    collapsed = {
+        code: name
+        for code, name in code_to_name.items()
+        if not _is_religion_subject(name)
+    }
+    collapsed[religion_entry[0]] = religion_entry[1]
+    return collapsed
+
+
+def _subject_picker_label(code, subject, selected, is_fourth_subject=False):
+    mark = "✓ " if selected else "☐ "
+    if _is_religion_subject(subject):
+        label = "Religion"
+    else:
+        label = "{} {}".format(code, subject)
+    if is_fourth_subject:
+        label += " (4th Subject)"
+    return mark + label
+
+
+def _data_check_item(message):
+    complete_prefix = "All data is present in "
+    missing_prefix = "Missing workbook for "
+    if message.startswith(complete_prefix):
+        return message[len(complete_prefix):], "All required entries are present.", True
+    if message.startswith(missing_prefix):
+        return message[len(missing_prefix):], "Workbook is missing.", False
+    if ": " in message:
+        subject, detail = message.split(": ", 1)
+        return subject, detail, False
+    return "Data check unavailable", message, False
+
+
+def load_subject_map(class_name, group=None):
+    code_to_name = load_distribution_subject_map(class_name, group)
     name_to_code = {
         name: code for code, name in code_to_name.items()
     }
@@ -107,8 +191,13 @@ def subject_paper_components(class_name, subject):
 
 
 def subject_regular_components(class_name, subject):
-    distribution = load_mark_distribution(class_name).get(subject, {})
+    distribution = get_subject_distribution(class_name, subject)
     components = distribution.get("components", {})
+    if (
+        str(distribution.get("type", "")).strip().casefold()
+        == "continuous assessment"
+    ):
+        return "CA"
     names = [
         name for name in ("Written", "MCQ", "Practical")
         if components.get(name, 0) > 0
@@ -116,8 +205,15 @@ def subject_regular_components(class_name, subject):
     return ",".join(names)
 
 
+def capitalize_mark_column_initials(mark_columns):
+    return " | ".join(
+        column.strip()[:1].upper() + column.strip()[1:]
+        for column in str(mark_columns).split(",")
+    )
+
+
 def setup_subject_configuration(class_name, subject):
-    distribution = load_mark_distribution(class_name).get(subject)
+    distribution = get_subject_distribution(class_name, subject)
     if not distribution:
         subject_key = str(subject).strip().casefold()
         if subject_key in {"bangla", "english"}:
@@ -144,6 +240,12 @@ def setup_subject_configuration(class_name, subject):
         return ",".join(paper_columns), float(distribution.get("total", 100.0))
 
     components = distribution.get("components", {})
+    if (
+        str(distribution.get("type", "")).strip().casefold()
+        == "continuous assessment"
+    ):
+        return "CA", float(distribution.get("total", 100.0))
+
     component_names = []
     for component in ("Written", "MCQ", "Practical"):
         if components.get(component, 0) <= 0:
@@ -174,6 +276,7 @@ class ResultSystemApp:
         self.current_page = None
         self.nav_buttons = {}
         self.selected_exam_dir = None
+        self.calculation_results = {}
 
         style = ttk.Style(root)
         style.configure("App.TFrame", background=COLORS["canvas"])
@@ -255,6 +358,7 @@ class ResultSystemApp:
 
         nav_items = [
             ("check", "Overview"),
+            ("manage", "Manage Exams"),
             ("setup", "Create Exam"),
             ("status", "Check Data"),
             ("calculation", "Calculation"),
@@ -399,7 +503,7 @@ class ResultSystemApp:
                 fg=COLORS["white"] if name == key else "#EAF1F5",
             )
 
-    def show_page(self, key):
+    def show_page(self, key, exam_path=None):
         self.root.unbind_all("<MouseWheel>")
         self.root.unbind_all("<Button-4>")
         self.root.unbind_all("<Button-5>")
@@ -409,12 +513,17 @@ class ResultSystemApp:
         self.create_scrollable_page()
         if key == "check":
             self.show_check()
+        elif key == "manage":
+            self.show_exam_manager()
         elif key == "setup":
             self.show_setup()
         elif key == "edit":
             self.show_setup(editing=True)
         elif key == "duplicate":
-            self.show_setup(duplicating=True)
+            self.show_setup(
+                duplicating=True,
+                source_exam_path=exam_path,
+            )
         elif key == "status":
             self.show_status()
         elif key == "calculation":
@@ -494,7 +603,7 @@ class ResultSystemApp:
                 "Subjects": "",
                 "Excel": "",
                 "Totals": "",
-                "Optional Subjects": "",
+                "4th Subjects": "",
                 "_Subjects": [],
                 "_Excel": [],
                 "_Totals": [],
@@ -562,7 +671,10 @@ class ResultSystemApp:
             ttk.Button(
                 selector,
                 text="Duplicate Exam",
-                command=lambda: self.show_page("duplicate"),
+                command=lambda: self.show_page(
+                    "duplicate",
+                    exam_path=self.selected_exam_dir,
+                ),
             ).pack(side="right", padx=(12, 0))
 
         if self.selected_exam_dir is None:
@@ -637,6 +749,7 @@ class ResultSystemApp:
         values = [
             ("Exam", settings["Exam"]),
             ("Shift", settings.get("Shift", "")),
+            ("Group", settings.get("Group", "")),
             ("Section", settings["Section"]),
             ("Subjects", str(len(settings["_Subjects"]))),
         ]
@@ -691,7 +804,7 @@ class ResultSystemApp:
         for row, (subject, columns, total) in enumerate(
             zip(settings["_Subjects"], settings["_Excel"], settings["_Totals"]), 1
         ):
-            values = (subject, columns, total)
+            values = (subject, capitalize_mark_column_initials(columns), total)
             for column, value in enumerate(values):
                 tk.Label(
                     table,
@@ -704,7 +817,548 @@ class ResultSystemApp:
                     anchor="w",
                 ).grid(row=row, column=column, sticky="ew", padx=10, pady=10)
 
-    def show_setup(self, editing=False, duplicating=False):
+    def show_exam_manager(self):
+        self.page_header(
+            "Manage Exams",
+            "Search, organize, and archive exam workspaces without deleting their files.",
+        )
+        body = ttk.Frame(self.content, style="App.TFrame")
+        body.pack(fill="both", expand=True, padx=28, pady=8)
+
+        toolbar = tk.Frame(body, bg=COLORS["canvas"])
+        toolbar.pack(fill="x", pady=(4, 10))
+        tk.Label(
+            toolbar,
+            text="Search exams",
+            bg=COLORS["canvas"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        search_var = tk.StringVar()
+        search = ttk.Entry(toolbar, textvariable=search_var, width=32)
+        search.pack(side="left", fill="x", expand=True)
+        scope_var = tk.StringVar(value="Active")
+        tk.Label(
+            toolbar,
+            text="Show",
+            bg=COLORS["canvas"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left", padx=(10, 4))
+        scope = ttk.Combobox(
+            toolbar,
+            textvariable=scope_var,
+            values=("Active", "Archived", "All"),
+            state="readonly",
+            width=12,
+        )
+        scope.pack(side="left", padx=8)
+        ttk.Button(
+            toolbar,
+            text="Create Exam",
+            style="Primary.TButton",
+            command=lambda: self.show_page("setup"),
+        ).pack(side="right")
+
+        filter_row = tk.Frame(body, bg=COLORS["canvas"])
+        filter_row.pack(fill="x", pady=(0, 10))
+        filter_vars = {
+            key: tk.StringVar(value="All")
+            for key in ("Class", "Group", "Section", "Shift")
+        }
+        filter_boxes = {}
+        for key in ("Class", "Group", "Section", "Shift"):
+            tk.Label(
+                filter_row,
+                text=key,
+                bg=COLORS["canvas"],
+                fg=COLORS["muted"],
+                font=("Segoe UI", 8, "bold"),
+            ).pack(side="left", padx=(0, 5))
+            filter_box = ttk.Combobox(
+                filter_row,
+                textvariable=filter_vars[key],
+                values=("All",),
+                state="readonly",
+                width=12,
+            )
+            filter_box.pack(side="left", padx=(0, 12))
+            filter_boxes[key] = filter_box
+
+        list_card = tk.Frame(
+            body,
+            bg=COLORS["card"],
+            highlightbackground=COLORS["border"],
+            highlightthickness=1,
+            padx=12,
+            pady=10,
+        )
+        list_card.pack(fill="both", expand=True)
+        list_header = tk.Frame(list_card, bg=COLORS["card"])
+        list_header.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            list_header,
+            text="Exam workspaces",
+            bg=COLORS["card"],
+            fg=COLORS["navy"],
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            list_header,
+            text="Select a card to enable its actions",
+            bg=COLORS["card"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=12)
+        count_label = tk.Label(
+            list_header,
+            text="",
+            bg=COLORS["card"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8),
+        )
+        count_label.pack(side="right")
+
+        cards_frame = tk.Frame(list_card, bg=COLORS["card"])
+        cards_frame.pack(fill="both", expand=True)
+        visible_cards = []
+        selection = {"record": None, "card": None}
+        layout_state = {"columns": None}
+
+        def selected_record():
+            return selection["record"]
+
+        def update_card_selection(record, card):
+            selection["record"] = record
+            selection["card"] = card
+            for visible_card in visible_cards:
+                visible_card.configure(
+                    highlightbackground=(
+                        COLORS["teal"] if visible_card is card else COLORS["border"]
+                    )
+                )
+            update_action_states()
+
+        def bind_card_events(widget, record, card):
+            widget.bind(
+                "<Button-1>",
+                lambda _event, item=record, frame=card: update_card_selection(
+                    item,
+                    frame,
+                ),
+            )
+            widget.bind("<Double-1>", lambda _event: open_selected())
+            for child in widget.winfo_children():
+                bind_card_events(child, record, card)
+
+        def reflow_cards(_event=None):
+            width = max(cards_frame.winfo_width(), 320)
+            column_count = max(1, min(3, width // 340))
+            if layout_state["columns"] == column_count:
+                return
+            layout_state["columns"] = column_count
+            for column in range(3):
+                cards_frame.grid_columnconfigure(
+                    column,
+                    weight=1 if column < column_count else 0,
+                )
+            for index, card in enumerate(visible_cards):
+                card.grid_configure(
+                    row=index // column_count,
+                    column=index % column_count,
+                )
+
+        def open_selected():
+            record = selected_record()
+            if record is None:
+                return
+            exam_path, archived = record
+            if archived:
+                messagebox.showinfo(
+                    "Archived Exam",
+                    "Restore this exam before opening it.",
+                )
+                return
+            self.selected_exam_dir = exam_path
+            self.show_page("check")
+
+        def edit_selected():
+            record = selected_record()
+            if record is not None and not record[1]:
+                self.selected_exam_dir = record[0]
+                self.show_page("edit")
+
+        def duplicate_selected():
+            record = selected_record()
+            if record is not None and not record[1]:
+                self.selected_exam_dir = record[0]
+                self.show_page("duplicate", exam_path=record[0])
+
+        def archive_or_restore_selected():
+            record = selected_record()
+            if record is None:
+                return
+            exam_path, archived = record
+            if archived:
+                try:
+                    restored_path = restore_exam(exam_path)
+                except (OSError, ValueError) as error:
+                    messagebox.showerror("Restore Exam", str(error))
+                    return
+                self.selected_exam_dir = restored_path
+                scope_var.set("Active")
+                messagebox.showinfo(
+                    "Exam Restored",
+                    "The exam is back in the active exam list.",
+                )
+            else:
+                if not messagebox.askyesno(
+                    "Archive Exam",
+                    "Archive this exam? Its files and results will be preserved.",
+                ):
+                    return
+                try:
+                    archive_exam(exam_path)
+                except (OSError, ValueError) as error:
+                    messagebox.showerror("Archive Exam", str(error))
+                    return
+                if (
+                    self.selected_exam_dir is not None
+                    and self.selected_exam_dir.resolve() == exam_path.resolve()
+                ):
+                    active_exams = list_exams()
+                    self.selected_exam_dir = active_exams[0] if active_exams else None
+            refresh()
+
+        def delete_selected():
+            record = selected_record()
+            if record is None:
+                return
+            exam_path, archived = record
+            try:
+                settings = read_config(exam_path / "settings.txt")
+            except (OSError, ValueError):
+                settings = {}
+            exam_name = settings.get("Exam", exam_path.name)
+            class_name = settings.get("Class", "unknown")
+            group = settings.get("Group") or "no group"
+            status = "archived" if archived else "active"
+            confirmed = messagebox.askyesno(
+                "Delete Exam Permanently",
+                (
+                    "Permanently delete the {} exam '{}' (Class {}, {})?\n\n"
+                    "This removes its settings, input workbooks, result sheet, and "
+                    "mark sheets. This cannot be undone."
+                ).format(status, exam_name, class_name, group),
+                default=messagebox.NO,
+            )
+            if not confirmed:
+                return
+            try:
+                deleted_path = delete_exam(exam_path)
+            except (OSError, ValueError) as error:
+                messagebox.showerror("Delete Exam", str(error))
+                return
+
+            self.calculation_results.pop(str(deleted_path.resolve()), None)
+            if (
+                self.selected_exam_dir is not None
+                and self.selected_exam_dir.resolve() == exam_path.resolve()
+            ):
+                active_exams = list_exams()
+                self.selected_exam_dir = active_exams[0] if active_exams else None
+            refresh()
+            messagebox.showinfo(
+                "Exam Deleted",
+                "The selected exam and its files were permanently deleted.",
+            )
+
+        actions = tk.Frame(list_card, bg=COLORS["card"])
+        actions.pack(fill="x", pady=(9, 0))
+        open_button = ttk.Button(
+            actions,
+            text="Open Exam",
+            style="Success.TButton",
+            command=open_selected,
+            state="disabled",
+        )
+        open_button.pack(side="left")
+        edit_button = ttk.Button(
+            actions,
+            text="Edit",
+            command=edit_selected,
+            state="disabled",
+        )
+        edit_button.pack(side="left", padx=(6, 0))
+        duplicate_button = ttk.Button(
+            actions,
+            text="Duplicate",
+            command=duplicate_selected,
+            state="disabled",
+        )
+        duplicate_button.pack(side="left", padx=(6, 0))
+        archive_button = ttk.Button(
+            actions,
+            text="Archive",
+            command=archive_or_restore_selected,
+            state="disabled",
+        )
+        archive_button.pack(side="right")
+        delete_button = ttk.Button(
+            actions,
+            text="Delete Exam",
+            style="Danger.TButton",
+            command=delete_selected,
+            state="disabled",
+        )
+        delete_button.pack(side="right", padx=(0, 6))
+
+        def update_action_states(_event=None):
+            record = selected_record()
+            if record is None:
+                open_button.configure(state="disabled")
+                edit_button.configure(state="disabled")
+                duplicate_button.configure(state="disabled")
+                archive_button.configure(state="disabled", text="Archive")
+                delete_button.configure(state="disabled")
+                return
+            archived = record[1]
+            state = "disabled" if archived else "normal"
+            open_button.configure(state=state)
+            edit_button.configure(state=state)
+            duplicate_button.configure(state=state)
+            archive_button.configure(
+                state="normal",
+                text="Restore" if archived else "Archive",
+            )
+            delete_button.configure(state="normal")
+
+        def refresh(*_args):
+            previous_record = selected_record()
+            preferred_path = (
+                previous_record[0].resolve()
+                if previous_record is not None
+                else (
+                    self.selected_exam_dir.resolve()
+                    if self.selected_exam_dir is not None
+                    else None
+                )
+            )
+            selection["record"] = None
+            selection["card"] = None
+            visible_cards.clear()
+            layout_state["columns"] = None
+            for child in cards_frame.winfo_children():
+                child.destroy()
+
+            active_exams = list_exams()
+            archived_exams = list_archived_exams()
+            count_label.configure(
+                text="{} active  •  {} archived".format(
+                    len(active_exams),
+                    len(archived_exams),
+                )
+            )
+            candidates = [
+                (path, False) for path in active_exams
+            ] + [
+                (path, True) for path in archived_exams
+            ]
+            candidates.sort(
+                key=lambda record: record[0].stat().st_mtime,
+                reverse=True,
+            )
+
+            exam_records = []
+            for exam_path, archived in candidates:
+                try:
+                    settings = read_config(exam_path / "settings.txt")
+                except (OSError, ValueError):
+                    settings = {}
+                exam_records.append({
+                    "path": exam_path,
+                    "archived": archived,
+                    "settings": settings,
+                    "exam": settings.get("Exam", exam_path.name),
+                })
+
+            for key, filter_box in filter_boxes.items():
+                options = sorted({
+                    str(record["settings"].get(key, "")).strip()
+                    for record in exam_records
+                    if str(record["settings"].get(key, "")).strip()
+                })
+                values = ("All",) + tuple(options)
+                filter_box.configure(values=values)
+                if filter_vars[key].get() not in values:
+                    filter_vars[key].set("All")
+
+            query = search_var.get().strip().casefold()
+            filtered_records = []
+            for record in exam_records:
+                settings = record["settings"]
+                archived = record["archived"]
+                if scope_var.get() != "All":
+                    if (scope_var.get() == "Archived") != archived:
+                        continue
+                if any(
+                    filter_vars[key].get() != "All"
+                    and str(settings.get(key, "")).strip() != filter_vars[key].get()
+                    for key in filter_vars
+                ):
+                    continue
+                searchable = " ".join(
+                    str(value)
+                    for value in (
+                        record["path"].name,
+                        record["exam"],
+                        settings.get("School", ""),
+                        settings.get("Class", ""),
+                        settings.get("Group", ""),
+                        settings.get("Section", ""),
+                        settings.get("Shift", ""),
+                    )
+                ).casefold()
+                if query and query not in searchable:
+                    continue
+                filtered_records.append(record)
+
+            visible_paths = {
+                record["path"].resolve()
+                for record in filtered_records
+            }
+            if preferred_path not in visible_paths:
+                preferred_path = (
+                    self.selected_exam_dir.resolve()
+                    if self.selected_exam_dir is not None
+                    and self.selected_exam_dir.resolve() in visible_paths
+                    else None
+                )
+
+            for record in filtered_records:
+                exam_path = record["path"]
+                settings = record["settings"]
+                archived = record["archived"]
+                result_sheet = exam_path / "result_sheet.xlsx"
+                last_calculated = (
+                    datetime.fromtimestamp(result_sheet.stat().st_mtime).strftime(
+                        "%Y-%m-%d %H:%M"
+                    )
+                    if result_sheet.is_file()
+                    else "Not calculated"
+                )
+                card = tk.Frame(
+                    cards_frame,
+                    bg=COLORS["card"],
+                    highlightbackground=COLORS["border"],
+                    highlightthickness=1,
+                    padx=14,
+                    pady=12,
+                )
+                card.grid(
+                    row=len(visible_cards),
+                    column=0,
+                    sticky="nsew",
+                    padx=8,
+                    pady=8,
+                )
+                visible_cards.append(card)
+
+                card_header = tk.Frame(card, bg=COLORS["card"])
+                card_header.pack(fill="x")
+                tk.Label(
+                    card_header,
+                    text=record["exam"],
+                    bg=COLORS["card"],
+                    fg=COLORS["navy"],
+                    font=("Segoe UI", 11, "bold"),
+                    anchor="w",
+                    wraplength=300,
+                    justify="left",
+                ).pack(side="left", fill="x", expand=True)
+                tk.Label(
+                    card_header,
+                    text="ARCHIVED" if archived else "ACTIVE",
+                    bg="#EEF2F6" if archived else "#E8F4EE",
+                    fg=COLORS["muted"] if archived else COLORS["emerald"],
+                    font=("Segoe UI", 7, "bold"),
+                    padx=8,
+                    pady=4,
+                ).pack(side="right", padx=(8, 0))
+
+                school = settings.get("School", "")
+                if school:
+                    tk.Label(
+                        card,
+                        text=school,
+                        bg=COLORS["card"],
+                        fg=COLORS["muted"],
+                        font=("Segoe UI", 8),
+                        anchor="w",
+                    ).pack(anchor="w", pady=(5, 0))
+
+                details = [
+                    "Class {}".format(settings.get("Class", "")),
+                    settings.get("Group", ""),
+                    "Section {}".format(settings.get("Section", "")),
+                    settings.get("Shift", ""),
+                ]
+                tk.Label(
+                    card,
+                    text="  |  ".join(value for value in details if value),
+                    bg=COLORS["card"],
+                    fg=COLORS["text"],
+                    font=("Segoe UI", 8),
+                    anchor="w",
+                    wraplength=340,
+                    justify="left",
+                ).pack(anchor="w", pady=(8, 4))
+
+                tk.Label(
+                    card,
+                    text="{} students    |    Last calculated: {}".format(
+                        settings.get("Number of Students", "0"),
+                        last_calculated,
+                    ),
+                    bg=COLORS["card"],
+                    fg=COLORS["muted"],
+                    font=("Segoe UI", 8),
+                    anchor="w",
+                    wraplength=340,
+                    justify="left",
+                ).pack(anchor="w", pady=(2, 0))
+
+                record_pair = (exam_path, archived)
+                bind_card_events(card, record_pair, card)
+                if preferred_path == exam_path.resolve():
+                    update_card_selection(record_pair, card)
+
+            if not visible_cards:
+                tk.Label(
+                    cards_frame,
+                    text="No exams match the current search and filters.",
+                    bg=COLORS["card"],
+                    fg=COLORS["muted"],
+                    font=("Segoe UI", 10),
+                    padx=20,
+                    pady=28,
+                ).grid(row=0, column=0, sticky="ew", padx=8, pady=8)
+            reflow_cards()
+            update_action_states()
+
+        cards_frame.bind("<Configure>", reflow_cards)
+        scope.bind("<<ComboboxSelected>>", refresh)
+        for filter_box in filter_boxes.values():
+            filter_box.bind("<<ComboboxSelected>>", refresh)
+        search_var.trace_add("write", refresh)
+        refresh()
+
+    def show_setup(
+        self,
+        editing=False,
+        duplicating=False,
+        source_exam_path=None,
+    ):
         title = "Edit Exam" if editing else (
             "Duplicate Exam" if duplicating else "Create Exam"
         )
@@ -717,19 +1371,31 @@ class ResultSystemApp:
                 else "Set up an exam and prepare its mark-entry workbooks."
             )
         )
-        self.page_header(title, subtitle)
-        container = ttk.Frame(self.content, style="App.TFrame")
-        container.pack(fill="both", expand=True, padx=28, pady=8)
-
         existing_settings = {}
         exam_path = None
         if editing or duplicating:
             try:
-                existing_settings, exam_path = self.current_exam()
+                if duplicating and source_exam_path is not None:
+                    exam_path = source_exam_path
+                    existing_settings = read_config(exam_path / "settings.txt")
+                else:
+                    existing_settings, exam_path = self.current_exam()
             except Exception as error:
                 messagebox.showerror(title, str(error))
                 self.show_page("check")
                 return
+
+        if duplicating:
+            source_group = existing_settings.get("Group") or "No group"
+            subtitle = "Copying {} from Class {} | {} | Section {}. Review the copied setup before creating the new exam.".format(
+                existing_settings.get("Exam", exam_path.name),
+                existing_settings.get("Class", ""),
+                source_group,
+                existing_settings.get("Section", ""),
+            )
+        self.page_header(title, subtitle)
+        container = ttk.Frame(self.content, style="App.TFrame")
+        container.pack(fill="both", expand=True, padx=28, pady=8)
 
         exam_card = tk.Frame(
             container,
@@ -751,17 +1417,17 @@ class ResultSystemApp:
         exam_grid = tk.Frame(exam_card, bg=COLORS["card"], padx=16, pady=10)
         exam_grid.pack(fill="x")
         fields = {}
+        for column in (1, 3, 9):
+            exam_grid.grid_columnconfigure(column, weight=1)
         labels = [
-            ("School", "School name"),
-            ("Exam", "Exam name"),
-            ("Shift", "Shift"),
-            ("Section", "Section"),
-            ("Number of Students", "Student count"),
+            ("School", "School name", 0, 0, 4, 20),
+            ("School Address", "School address", 0, 5, 4, 20),
+            ("Exam", "Exam name", 1, 0, 1, 12),
+            ("Shift", "Shift", 1, 2, 1, 9),
+            ("Section", "Section", 2, 2, 1, 9),
+            ("Number of Students", "Student count", 2, 0, 1, 9),
         ]
-        for index, (key, label) in enumerate(labels):
-            row = index // 2
-            column = (index % 2) * 2
-            exam_grid.grid_columnconfigure(column + 1, weight=1)
+        for key, label, row, column, columnspan, width in labels:
             tk.Label(
                 exam_grid,
                 text=label,
@@ -769,9 +1435,16 @@ class ResultSystemApp:
                 fg=COLORS["text"],
                 font=("Segoe UI", 9),
             ).grid(row=row, column=column, sticky="w", padx=10, pady=5)
-            entry = ttk.Entry(exam_grid, width=28)
+            entry = ttk.Entry(exam_grid, width=width)
             entry.insert(0, existing_settings.get(key, ""))
-            entry.grid(row=row, column=column + 1, sticky="ew", padx=10, pady=5)
+            entry.grid(
+                row=row,
+                column=column + 1,
+                columnspan=columnspan,
+                sticky="ew",
+                padx=10,
+                pady=5,
+            )
             fields[key] = entry
 
         tk.Label(
@@ -780,15 +1453,41 @@ class ResultSystemApp:
             bg=COLORS["card"],
             fg=COLORS["text"],
             font=("Segoe UI", 9),
-        ).grid(row=3, column=0, sticky="w", pady=5)
+        ).grid(row=1, column=5, sticky="w", padx=10, pady=5)
         class_var = tk.StringVar(value=existing_settings.get("Class", "6"))
         ttk.Combobox(
             exam_grid,
             textvariable=class_var,
             values=("6", "7", "8", "9", "10"),
             state="readonly",
-            width=12,
-        ).grid(row=3, column=1, sticky="w", pady=5)
+            width=7,
+        ).grid(row=1, column=6, sticky="w", padx=10, pady=5)
+
+        tk.Label(
+            exam_grid,
+            text="Group",
+            bg=COLORS["card"],
+            fg=COLORS["text"],
+            font=("Segoe UI", 9),
+        ).grid(row=1, column=7, sticky="w", padx=10, pady=5)
+        group_var = tk.StringVar(value=existing_settings.get("Group", ""))
+        group_combo = ttk.Combobox(
+            exam_grid,
+            textvariable=group_var,
+            values=(),
+            state="disabled",
+            width=14,
+        )
+        group_combo.grid(row=1, column=8, sticky="w", padx=10, pady=5)
+
+        def update_group_options(*_):
+            options = group_options(class_var.get())
+            group_combo.configure(
+                values=options,
+                state="readonly" if options else "disabled",
+            )
+            if not options or group_var.get() not in options:
+                group_var.set("")
 
         subject_card = tk.Frame(
             container,
@@ -831,18 +1530,55 @@ class ResultSystemApp:
         existing_totals = existing_settings.get("_Totals", [])
 
         def refresh_subjects(*_):
+            currently_selected = {
+                subject
+                for subject, subject_var in subject_check_vars.items()
+                if subject_var.get()
+            }
             for widget in subject_frame.winfo_children():
                 widget.destroy()
             subject_check_vars.clear()
-            code_to_name, _ = load_subject_map(class_var.get())
+            code_to_name, _ = load_subject_map(class_var.get(), group_var.get())
+            fourth_subject_map = load_fourth_subject_map(
+                class_var.get(),
+                group_var.get(),
+            )
+            fourth_subjects = set((fourth_subject_map or {}).values())
+            preferred_religion = next(
+                (
+                    subject for subject in currently_selected
+                    if _is_religion_subject(subject)
+                ),
+                None,
+            )
+            if preferred_religion is None:
+                preferred_religion = next(
+                    (
+                        subject for subject in existing_subjects
+                        if _is_religion_subject(subject)
+                    ),
+                    None,
+                )
+            code_to_name = _collapse_religion_subjects(
+                code_to_name,
+                preferred_religion,
+            )
             for code in sorted(code_to_name):
                 subject = code_to_name[code]
-                selected = (editing or duplicating) and subject in existing_subjects
+                selected = subject in currently_selected or (
+                    (editing or duplicating) and subject in existing_subjects
+                )
                 subject_var = tk.BooleanVar(value=selected)
                 subject_check_vars[subject] = subject_var
+                is_fourth_subject = subject in fourth_subjects
                 subject_check = tk.Checkbutton(
                     subject_frame,
-                    text=("✓ " if selected else "☐ ") + "{} {}".format(code, subject),
+                    text=_subject_picker_label(
+                        code,
+                        subject,
+                        selected,
+                        is_fourth_subject,
+                    ),
                     variable=subject_var,
                     indicatoron=False,
                     selectcolor=COLORS["teal"],
@@ -862,10 +1598,15 @@ class ResultSystemApp:
                     subject_variable=subject_var,
                     code=code,
                     subject=subject,
+                    is_fourth_subject=is_fourth_subject,
                 ):
-                    mark = "✓ " if subject_variable.get() else "☐ "
                     subject_checkbox.configure(
-                        text=mark + "{} {}".format(code, subject)
+                        text=_subject_picker_label(
+                            code,
+                            subject,
+                            subject_variable.get(),
+                            is_fourth_subject,
+                        )
                     )
                     refresh_details()
 
@@ -909,7 +1650,11 @@ class ResultSystemApp:
             for detail_row, subject in enumerate(selected_subjects, 2):
                 tk.Label(
                     details_frame,
-                    text=subject,
+                    text=(
+                        "Religion"
+                        if _is_religion_subject(subject)
+                        else subject
+                    ),
                     bg=COLORS["card"],
                     fg=COLORS["text"],
                     font=("Segoe UI", 8),
@@ -923,7 +1668,7 @@ class ResultSystemApp:
                 )
                 tk.Label(
                     details_frame,
-                    text=mark_columns,
+                    text=capitalize_mark_column_initials(mark_columns),
                     bg=COLORS["card"],
                     fg=COLORS["text"],
                     font=("Segoe UI", 8),
@@ -952,6 +1697,9 @@ class ResultSystemApp:
                 )
 
         class_var.trace_add("write", refresh_subjects)
+        class_var.trace_add("write", update_group_options)
+        group_var.trace_add("write", refresh_subjects)
+        update_group_options()
         refresh_subjects()
 
         def save_setup():
@@ -974,6 +1722,14 @@ class ResultSystemApp:
                 )
                 return
 
+            group = group_var.get().strip()
+            if group_options(class_var.get()) and group not in GROUP_OPTIONS:
+                messagebox.showerror(
+                    title,
+                    "Select Science, Commerce, or Humanities for this class.",
+                )
+                return
+
             try:
                 student_count = int(fields["Number of Students"].get())
                 if student_count <= 0:
@@ -991,9 +1747,14 @@ class ResultSystemApp:
                     )
                     for _columns, total in distributions
                 ]
+                fourth_subject_map = load_fourth_subject_map(
+                    class_var.get(),
+                    group,
+                )
+                fourth_subjects = set((fourth_subject_map or {}).values())
                 optional_subjects = [
                     subject for subject in subjects
-                    if not is_no_gpa_subject(subject)
+                    if subject in fourth_subjects
                 ]
                 if any(not columns for columns in mark_columns):
                     raise ValueError("A mark-column field is empty")
@@ -1017,7 +1778,9 @@ class ResultSystemApp:
 
             content = {
                 "School": required_fields["School"],
+                "School Address": fields["School Address"].get().strip(),
                 "Class": class_var.get(),
+                "Group": group,
                 "Shift": required_fields["Shift"],
                 "Section": required_fields["Section"],
                 "Exam": required_fields["Exam"],
@@ -1025,7 +1788,7 @@ class ResultSystemApp:
                 "Subjects": "|".join(subjects),
                 "Excel": "/".join(mark_columns),
                 "Totals": ",".join(totals),
-                "Optional Subjects": "|".join(optional_subjects),
+                "4th Subjects": "|".join(optional_subjects),
             }
             try:
                 if editing:
@@ -1073,10 +1836,14 @@ class ResultSystemApp:
         ).pack(side="right")
 
     def show_status(self):
-        self.page_header("Check Data", "Validate the selected exam's mark-entry workbooks.")
+        self.page_header(
+            "Data Check",
+            "Review workbook completeness before calculating exam results.",
+        )
         body = ttk.Frame(self.content, style="App.TFrame")
         body.pack(fill="both", expand=True, padx=28, pady=8)
         exam_path = None
+        settings = {}
         try:
             settings, exam_path = self.current_exam()
             messages = entry_status(
@@ -1090,13 +1857,66 @@ class ResultSystemApp:
         except Exception as error:
             messages = [str(error)]
 
-        cards = tk.Frame(body, bg=COLORS["canvas"])
-        cards.pack(fill="x", pady=10)
-        complete = sum(message.startswith("All data") for message in messages)
-        missing = len(messages) - complete
-        self.create_card(cards, "Complete", str(complete), COLORS["emerald"])
-        self.create_card(cards, "Needs Attention", str(missing), COLORS["amber"])
-        self.create_card(cards, "Check Items", str(len(messages)), COLORS["navy"])
+        items = [_data_check_item(message) for message in messages]
+        complete = sum(is_complete for _title, _detail, is_complete in items)
+        missing = len(items) - complete
+        ready = bool(items) and missing == 0
+        status_color = COLORS["emerald"] if ready else COLORS["amber"]
+
+        exam_details = []
+        if settings.get("Exam"):
+            exam_details.append(settings["Exam"])
+        if settings.get("Class"):
+            exam_details.append("Class {}".format(settings["Class"]))
+        if settings.get("Group"):
+            exam_details.append(settings["Group"])
+        if settings.get("Section"):
+            exam_details.append("Section {}".format(settings["Section"]))
+        context = "  •  ".join(exam_details)
+
+        summary = tk.Frame(
+            body,
+            bg=COLORS["card"],
+            highlightbackground=COLORS["border"],
+            highlightthickness=1,
+            padx=14,
+            pady=11,
+        )
+        summary.pack(fill="x", pady=(8, 10))
+        tk.Frame(summary, bg=status_color, width=4).pack(
+            side="left",
+            fill="y",
+            padx=(0, 11),
+        )
+        summary_text = tk.Frame(summary, bg=COLORS["card"])
+        summary_text.pack(side="left", fill="both", expand=True)
+        tk.Label(
+            summary_text,
+            text="Ready for calculation" if ready else "Action required",
+            bg=COLORS["card"],
+            fg=COLORS["navy"],
+            font=("Segoe UI", 11, "bold"),
+        ).pack(anchor="w")
+        summary_detail = (
+            "{} checks passed. All exam data is ready.".format(complete)
+            if ready
+            else "{} of {} checks passed. Resolve the items below before calculating.".format(
+                complete,
+                len(items),
+            )
+        )
+        if context:
+            summary_detail = "{}  •  {}".format(context, summary_detail)
+        tk.Label(
+            summary_text,
+            text=summary_detail,
+            bg=COLORS["card"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 9),
+            anchor="w",
+            justify="left",
+            wraplength=900,
+        ).pack(anchor="w", pady=(5, 0))
 
         list_card = tk.Frame(
             body,
@@ -1105,44 +1925,100 @@ class ResultSystemApp:
             highlightthickness=1,
         )
         list_card.pack(fill="both", expand=True)
+        list_header = tk.Frame(list_card, bg=COLORS["card"], padx=14, pady=8)
+        list_header.pack(fill="x")
         tk.Label(
-            list_card,
-            text="DATA CHECK",
+            list_header,
+            text="Workbook checks",
             bg=COLORS["card"],
+            fg=COLORS["navy"],
+            font=("Segoe UI", 10, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            list_header,
+            text="{} items".format(len(items)),
+            bg="#EDF3F7",
             fg=COLORS["muted"],
-            font=("Segoe UI", 9, "bold"),
-            padx=16,
-            pady=10,
-        ).pack(anchor="w")
+            font=("Segoe UI", 7, "bold"),
+            padx=8,
+            pady=3,
+        ).pack(side="right")
 
-        for message in messages:
-            is_complete = message.startswith("All data")
+        checks_grid = tk.Frame(list_card, bg=COLORS["card"], padx=12, pady=2)
+        checks_grid.pack(fill="x")
+        checks_grid.grid_columnconfigure(0, weight=1, uniform="checks")
+        checks_grid.grid_columnconfigure(1, weight=1, uniform="checks")
+        for index, (title, detail, is_complete) in enumerate(items):
+            accent = COLORS["emerald"] if is_complete else COLORS["amber"]
+            status_text = "OK" if is_complete else "FIX"
+            column = index % 2
             row = tk.Frame(
-                list_card,
-                bg=COLORS["card"],
+                checks_grid,
+                bg="#F8FAFC",
                 highlightbackground=COLORS["border"],
                 highlightthickness=1,
-                padx=12,
-                pady=8,
+                padx=9,
+                pady=7,
             )
-            row.pack(fill="x", padx=16, pady=10)
-            accent = COLORS["emerald"] if is_complete else COLORS["amber"]
-            tk.Frame(row, bg=accent, width=5).pack(side="left", fill="y", padx=10)
+            row.grid(
+                row=index // 2,
+                column=column,
+                sticky="ew",
+                padx=(0, 5) if column == 0 else (5, 0),
+                pady=3,
+            )
+            indicator = tk.Frame(row, bg=COLORS["card"], width=23, height=23)
+            indicator.pack(side="left", padx=(0, 8))
+            indicator.pack_propagate(False)
+            tk.Label(
+                indicator,
+                text="✓" if is_complete else "!",
+                bg=COLORS["card"],
+                fg=accent,
+                font=("Segoe UI", 10, "bold"),
+            ).pack(expand=True)
+            text_frame = tk.Frame(row, bg="#F8FAFC")
+            text_frame.pack(side="left", fill="x", expand=True)
+            tk.Label(
+                text_frame,
+                text=title,
+                bg="#F8FAFC",
+                fg=COLORS["text"],
+                font=("Segoe UI", 9, "bold"),
+                anchor="w",
+            ).pack(anchor="w")
+            tk.Label(
+                text_frame,
+                text=detail,
+                bg="#F8FAFC",
+                fg=COLORS["muted"],
+                font=("Segoe UI", 8),
+                anchor="w",
+                justify="left",
+                wraplength=330,
+            ).pack(anchor="w", pady=(3, 0))
             tk.Label(
                 row,
-                text=message,
-                bg=COLORS["card"],
-                fg=COLORS["text"],
-                font=("Segoe UI", 10, "bold"),
-                anchor="w",
-            ).pack(side="left", fill="x", expand=True)
+                text=status_text,
+                bg="#F8FAFC",
+                fg=accent,
+                font=("Segoe UI", 7, "bold"),
+                anchor="e",
+            ).pack(side="right", padx=(12, 0))
 
+        actions = ttk.Frame(body, style="App.TFrame")
+        actions.pack(fill="x", pady=(12, 0))
+        ttk.Button(
+            actions,
+            text="Refresh Checks",
+            command=lambda: self.show_page("status"),
+        ).pack(side="left")
         if exam_path is not None:
             ttk.Button(
-                body,
-                text="Open This Exam's Data Folder",
+                actions,
+                text="Open Data Folder",
                 command=lambda path=exam_path: open_path(path / "data"),
-            ).pack(anchor="w", pady=12)
+            ).pack(side="right")
 
     def show_calculation(self):
         self.page_header("Calculation", "Generate the result sheet and individual PDF mark sheets.")
@@ -1154,27 +2030,31 @@ class ResultSystemApp:
             bg=COLORS["card"],
             highlightbackground=COLORS["border"],
             highlightthickness=1,
-            padx=16,
-            pady=16,
+            padx=14,
+            pady=10,
         )
-        intro.pack(fill="x", pady=10)
-        tk.Label(
-            intro,
+        intro.pack(fill="x", pady=(6, 8))
+        intro_text = tk.Frame(intro, bg=COLORS["card"])
+        intro_text.pack(side="left", fill="x", expand=True)
+        intro_title = tk.Label(
+            intro_text,
             text="Ready to calculate",
             bg=COLORS["card"],
             fg=COLORS["navy"],
-            font=("Segoe UI", 12, "bold"),
-        ).pack(anchor="w")
-        tk.Label(
-            intro,
+            font=("Segoe UI", 11, "bold"),
+        )
+        intro_title.pack(anchor="w")
+        intro_description = tk.Label(
+            intro_text,
             text="Check the selected exam's marks first. Results and PDFs are saved inside that exam's folder.",
             bg=COLORS["card"],
             fg=COLORS["muted"],
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=10)
+            font=("Segoe UI", 8),
+        )
+        intro_description.pack(anchor="w", pady=(3, 0))
 
         action = tk.Frame(intro, bg=COLORS["card"])
-        action.pack(anchor="w")
+        action.pack(side="right", padx=(12, 0))
         progress = ttk.Progressbar(action, mode="indeterminate", length=220)
 
         def calculate():
@@ -1212,7 +2092,8 @@ class ResultSystemApp:
                 progress.stop()
                 progress.pack_forget()
                 button.configure(state="normal")
-                show_results(info)
+                self.calculation_results[str(exam_path.resolve())] = (info, settings)
+                show_results(info, settings)
             except Exception as error:
                 progress.stop()
                 progress.pack_forget()
@@ -1261,58 +2142,447 @@ class ResultSystemApp:
                 justify="left",
             ).pack(anchor="w", pady=10)
 
-        def show_results(info):
+        def show_empty_state():
             clear_result_area()
-            cards = tk.Frame(result_area, bg=COLORS["canvas"])
-            cards.pack(fill="x", pady=10)
-            self.create_card(cards, "Passed", str(info["passed"]), COLORS["emerald"])
-            self.create_card(cards, "Failed", str(info["failed"]), COLORS["red"])
-            self.create_card(cards, "Pass Percentage", "{:.2f}%".format(info["pass_percentage"]), COLORS["teal"])
-            self.create_card(cards, "A+", str(info["gpa_five_count"]), COLORS["amber"])
-
-            first_card = tk.Frame(
+            card = tk.Frame(
                 result_area,
                 bg=COLORS["card"],
                 highlightbackground=COLORS["border"],
                 highlightthickness=1,
-                padx=16,
-                pady=16,
+                padx=20,
+                pady=18,
             )
-            first_card.pack(fill="x")
-            tk.Label(
-                first_card,
-                text="FIRST POSITION",
+            card.pack(fill="x", pady=10)
+            illustration = tk.Canvas(
+                card,
+                width=110,
+                height=86,
                 bg=COLORS["card"],
-                fg=COLORS["muted"],
-                font=("Segoe UI", 8, "bold"),
-            ).pack(anchor="w")
+                highlightthickness=0,
+            )
+            illustration.pack(side="left", padx=(0, 18))
+            illustration.create_line(12, 72, 98, 72, fill=COLORS["border"], width=2)
+            for x, top, color in (
+                (22, 49, COLORS["teal"]),
+                (48, 34, COLORS["emerald"]),
+                (74, 20, COLORS["amber"]),
+            ):
+                illustration.create_rectangle(
+                    x,
+                    top,
+                    x + 15,
+                    71,
+                    fill=color,
+                    outline="",
+                )
+            illustration.create_line(
+                17,
+                48,
+                54,
+                31,
+                83,
+                17,
+                fill=COLORS["navy"],
+                width=2,
+                smooth=True,
+            )
+            text = tk.Frame(card, bg=COLORS["card"])
+            text.pack(side="left", fill="both", expand=True)
             tk.Label(
-                first_card,
-                text=info["first_name"].title(),
+                text,
+                text="Your performance dashboard is ready",
                 bg=COLORS["card"],
                 fg=COLORS["navy"],
-                font=("Segoe UI", 16, "bold"),
-            ).pack(anchor="w", pady=10)
-            tk.Label(
-                first_card,
-                text="GPA: {:.2f}".format(info["first_gpa"]),
-                bg=COLORS["card"],
-                fg=COLORS["text"],
+                font=("Segoe UI", 12, "bold"),
             ).pack(anchor="w")
+            tk.Label(
+                text,
+                text="Run a calculation to view pass rates, grade distribution, and the top-performing student.",
+                bg=COLORS["card"],
+                fg=COLORS["muted"],
+                font=("Segoe UI", 9),
+                justify="left",
+                wraplength=650,
+            ).pack(anchor="w", pady=(5, 0))
 
-            output_actions = tk.Frame(first_card, bg=COLORS["card"])
-            output_actions.pack(anchor="w", pady=10)
+        def show_results(info, settings):
+            clear_result_area()
+            intro_title.configure(text="Results already calculated")
+            intro_description.configure(
+                text="Existing results are shown below. Start Calculation to refresh the result sheet and mark sheets."
+            )
+            overview = tk.Frame(result_area, bg=COLORS["canvas"])
+            overview.pack(fill="x", pady=(0, 4))
+            tk.Label(
+                overview,
+                text="Performance overview",
+                bg=COLORS["canvas"],
+                fg=COLORS["navy"],
+                font=("Segoe UI", 12, "bold"),
+            ).pack(anchor="w")
+            context = [
+                settings.get("Exam", ""),
+                "Class {}".format(settings.get("Class", "")),
+            ]
+            if settings.get("Group"):
+                context.append(settings["Group"])
+            context.append("{} students".format(info["passed"] + info["failed"]))
+            context.append("{} subjects".format(len(settings.get("_Subjects", []))))
+            tk.Label(
+                overview,
+                text="  •  ".join(value for value in context if value),
+                bg=COLORS["canvas"],
+                fg=COLORS["muted"],
+                font=("Segoe UI", 9),
+            ).pack(anchor="w", pady=(3, 0))
+
+            cards = tk.Frame(result_area, bg=COLORS["canvas"])
+            cards.pack(fill="x", pady=(6, 9))
+            metrics = (
+                ("Passed", info["passed"], COLORS["emerald"]),
+                ("Failed", info["failed"], COLORS["red"]),
+                ("Pass Rate", "{:.1f}%".format(info["pass_percentage"]), COLORS["teal"]),
+                ("A+", info["gpa_five_count"], COLORS["amber"]),
+            )
+            for index, (title, value, accent) in enumerate(metrics):
+                cards.grid_columnconfigure(index, weight=1, uniform="metrics")
+                metric = tk.Frame(
+                    cards,
+                    bg=COLORS["card"],
+                    highlightbackground=COLORS["border"],
+                    highlightthickness=1,
+                    padx=9,
+                    pady=7,
+                )
+                metric.grid(
+                    row=0,
+                    column=index,
+                    sticky="ew",
+                    padx=(0, 4) if index < len(metrics) - 1 else (4, 0),
+                )
+                tk.Frame(metric, bg=accent, width=3).pack(
+                    side="left",
+                    fill="y",
+                    padx=(0, 8),
+                )
+                metric_text = tk.Frame(metric, bg=COLORS["card"])
+                metric_text.pack(side="left", fill="both", expand=True)
+                tk.Label(
+                    metric_text,
+                    text=title.upper(),
+                    bg=COLORS["card"],
+                    fg=COLORS["muted"],
+                    font=("Segoe UI", 7, "bold"),
+                ).pack(anchor="w")
+                tk.Label(
+                    metric_text,
+                    text=str(value),
+                    bg=COLORS["card"],
+                    fg=COLORS["navy"],
+                    font=("Segoe UI", 12, "bold"),
+                ).pack(anchor="w", pady=(2, 0))
+
+            charts = tk.Frame(result_area, bg=COLORS["canvas"])
+            charts.pack(fill="x", pady=(0, 8))
+            charts.grid_columnconfigure(0, weight=1, uniform="charts")
+            charts.grid_columnconfigure(1, weight=1, uniform="charts")
+
+            def create_chart_panel(column, title):
+                panel = tk.Frame(
+                    charts,
+                    bg=COLORS["card"],
+                    highlightbackground=COLORS["border"],
+                    highlightthickness=1,
+                    padx=10,
+                    pady=8,
+                )
+                panel.grid(
+                    row=0,
+                    column=column,
+                    sticky="nsew",
+                    padx=(0, 6) if column == 0 else (6, 0),
+                )
+                tk.Label(
+                    panel,
+                    text=title,
+                    bg=COLORS["card"],
+                    fg=COLORS["navy"],
+                    font=("Segoe UI", 9, "bold"),
+                ).pack(anchor="w")
+                canvas = tk.Canvas(
+                    panel,
+                    height=200,
+                    bg=COLORS["card"],
+                    highlightthickness=0,
+                )
+                canvas.pack(fill="x", expand=True)
+                return canvas
+
+            pass_canvas = create_chart_panel(
+                0,
+                "Pass rate • Passed vs failed",
+            )
+            grade_canvas = create_chart_panel(
+                1,
+                "Grade distribution",
+            )
+
+            def draw_pass_chart(_event=None):
+                pass_canvas.delete("all")
+                width = max(pass_canvas.winfo_width(), 280)
+                canvas_height = max(pass_canvas.winfo_height(), 150)
+                passed = info["passed"]
+                failed = info["failed"]
+                total = passed + failed
+                left, right = 18, width - 18
+                column_width = (right - left) / 3
+                label_y = max(12, int(canvas_height * 0.12))
+                value_y = label_y + 18
+                value_font = max(15, min(24, int(width / 30)))
+                metrics = (
+                    (
+                        "{:.1f}%".format(info["pass_percentage"]),
+                        "PASS RATE",
+                        COLORS["navy"],
+                    ),
+                    (str(passed), "PASSED", COLORS["emerald"]),
+                    (str(failed), "FAILED", COLORS["red"]),
+                )
+                for index, (value, label, color) in enumerate(metrics):
+                    center = left + column_width * (index + 0.5)
+                    pass_canvas.create_text(
+                        center,
+                        label_y,
+                        text=label,
+                        anchor="n",
+                        fill=COLORS["muted"],
+                        font=("Segoe UI", 8, "bold"),
+                    )
+                    pass_canvas.create_text(
+                        center,
+                        value_y,
+                        text=value,
+                        anchor="n",
+                        fill=color,
+                        font=("Segoe UI", value_font, "bold"),
+                    )
+
+                bar_height = max(12, min(18, int(canvas_height * 0.08)))
+                bar_top = int(canvas_height * 0.56)
+                bar_bottom = bar_top + bar_height
+                pass_canvas.create_rectangle(
+                    left,
+                    bar_top,
+                    right,
+                    bar_bottom,
+                    fill="#E9EEF2",
+                    outline="",
+                )
+                if total:
+                    passed_width = (right - left) * passed / total
+                    if passed_width:
+                        pass_canvas.create_rectangle(
+                            left,
+                            bar_top,
+                            left + passed_width,
+                            bar_bottom,
+                            fill=COLORS["emerald"],
+                            outline="",
+                        )
+                    if failed:
+                        pass_canvas.create_rectangle(
+                            left + passed_width,
+                            bar_top,
+                            right,
+                            bar_bottom,
+                            fill=COLORS["red"],
+                            outline="",
+                        )
+                pass_canvas.create_text(
+                    (left + right) / 2,
+                    bar_bottom + 14,
+                    text="{} student{}".format(total, "" if total == 1 else "s"),
+                    anchor="n",
+                    fill=COLORS["text"],
+                    font=("Segoe UI", 8),
+                )
+
+            def draw_grade_chart(_event=None):
+                grade_canvas.delete("all")
+                width = max(grade_canvas.winfo_width(), 280)
+                canvas_height = max(grade_canvas.winfo_height(), 150)
+                grades = ("A+", "A", "A-", "B", "C", "D", "F")
+                colors = {
+                    "A+": COLORS["emerald"],
+                    "A": "#4E9F78",
+                    "A-": "#72A77E",
+                    "B": "#91AE69",
+                    "C": COLORS["amber"],
+                    "D": "#D18B43",
+                    "F": COLORS["red"],
+                }
+                distribution = info["grade_distribution"]
+                max_count = max(distribution.values(), default=0)
+                left, right = 25, width - 12
+                top, bottom = 22, canvas_height - 34
+                plot_height = bottom - top
+                for step in range(4):
+                    y = top + plot_height * step / 3
+                    grade_canvas.create_line(
+                        left,
+                        y,
+                        right,
+                        y,
+                        fill="#E9EEF2",
+                    )
+
+                slot_width = (right - left) / len(grades)
+                bar_width = min(28, slot_width * 0.58)
+                for index, grade in enumerate(grades):
+                    count = distribution.get(grade, 0)
+                    bar_height = (
+                        plot_height * count / max_count
+                        if max_count
+                        else 0
+                    )
+                    center = left + slot_width * (index + 0.5)
+                    if count:
+                        count_label = str(count)
+                        count_y = max(8, bottom - bar_height - 8)
+                        label_half_width = max(10, len(count_label) * 4)
+                        grade_canvas.create_rectangle(
+                            center - label_half_width,
+                            count_y - 6,
+                            center + label_half_width,
+                            count_y + 6,
+                            fill=COLORS["card"],
+                            outline="",
+                        )
+                        grade_canvas.create_rectangle(
+                            center - bar_width / 2,
+                            bottom - bar_height,
+                            center + bar_width / 2,
+                            bottom,
+                            fill=colors[grade],
+                            outline="",
+                        )
+                        grade_canvas.create_text(
+                            center,
+                            count_y,
+                            text=count_label,
+                            fill=COLORS["text"],
+                            font=("Segoe UI", 8, "bold"),
+                        )
+                    grade_canvas.create_text(
+                        center,
+                        bottom + 16,
+                        text=grade,
+                        fill=COLORS["muted"],
+                        font=("Segoe UI", 8, "bold"),
+                    )
+
+            pass_canvas.bind("<Configure>", draw_pass_chart)
+            grade_canvas.bind("<Configure>", draw_grade_chart)
+
+            top_card = tk.Frame(
+                result_area,
+                bg=COLORS["card"],
+                highlightbackground=COLORS["border"],
+                highlightthickness=1,
+                padx=12,
+                pady=9,
+            )
+            top_card.pack(fill="x", pady=(0, 8))
+            top_header = tk.Frame(top_card, bg=COLORS["card"])
+            top_header.pack(fill="x", pady=(0, 6))
+            tk.Label(
+                top_header,
+                text="Top 3 performers",
+                bg=COLORS["card"],
+                fg=COLORS["navy"],
+                font=("Segoe UI", 10, "bold"),
+            ).pack(side="left")
+            output_actions = tk.Frame(top_header, bg=COLORS["card"])
+            output_actions.pack(side="right")
             ttk.Button(
                 output_actions,
                 text="Open Result Sheet",
                 style="Success.TButton",
                 command=lambda: open_path(self.selected_exam_dir / "result_sheet.xlsx"),
-            ).pack(side="left", padx=10)
+            ).pack(side="left", padx=(0, 6))
             ttk.Button(
                 output_actions,
                 text="Open Mark Sheets",
                 command=lambda: open_path(self.selected_exam_dir / "mark_sheets"),
             ).pack(side="left")
+            performers = tk.Frame(top_card, bg=COLORS["card"])
+            performers.pack(fill="x")
+            for index in range(3):
+                performers.grid_columnconfigure(index, weight=1, uniform="performers")
+            for index, student in enumerate(info["top_students"][:3]):
+                performer = tk.Frame(
+                    performers,
+                    bg="#F8FAFC",
+                    highlightbackground=COLORS["border"],
+                    highlightthickness=1,
+                    padx=9,
+                    pady=7,
+                )
+                performer.grid(
+                    row=0,
+                    column=index,
+                    sticky="ew",
+                    padx=(0, 4) if index < 2 else (4, 0),
+                )
+                tk.Label(
+                    performer,
+                    text="#{}".format(student["position"]),
+                    bg="#F8FAFC",
+                    fg=COLORS["teal"] if index == 0 else COLORS["muted"],
+                    font=("Segoe UI", 8, "bold"),
+                ).pack(anchor="w")
+                tk.Label(
+                    performer,
+                    text=student["name"].title(),
+                    bg="#F8FAFC",
+                    fg=COLORS["navy"],
+                    font=("Segoe UI", 9, "bold"),
+                    anchor="w",
+                    wraplength=220,
+                ).pack(anchor="w", pady=(2, 0))
+                tk.Label(
+                    performer,
+                    text="Roll {}  •  GPA {:.2f}  •  {} marks".format(
+                        student["roll"],
+                        student["gpa"],
+                        student["total_marks"],
+                    ),
+                    bg="#F8FAFC",
+                    fg=COLORS["muted"],
+                    font=("Segoe UI", 8),
+                    anchor="w",
+                ).pack(anchor="w", pady=(2, 0))
+
+        cached_result = None
+        if self.selected_exam_dir is not None:
+            cache_key = str(self.selected_exam_dir.resolve())
+            cached_result = self.calculation_results.get(cache_key)
+            if cached_result is None:
+                result_sheet_path = self.selected_exam_dir / "result_sheet.xlsx"
+                if result_sheet_path.is_file():
+                    try:
+                        info = load_calculation_summary(result_sheet_path)
+                        settings, _ = self.current_exam()
+                    except (OSError, ValueError) as error:
+                        messagebox.showerror("Saved Results", str(error))
+                        show_error(str(error))
+                        return
+                    cached_result = (info, settings)
+                    self.calculation_results[cache_key] = cached_result
+        if cached_result is None:
+            show_empty_state()
+        else:
+            show_results(*cached_result)
 
 
 def create_app():

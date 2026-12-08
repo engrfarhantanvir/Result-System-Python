@@ -8,6 +8,7 @@ from excel_store import create_workbooks, update_workbooks
 
 
 EXAMS_DIR = Path("exams")
+ARCHIVED_DIRECTORY = "_archived"
 
 
 def _safe_folder_name(name: str) -> str:
@@ -45,7 +46,7 @@ def _safe_folder_name(name: str) -> str:
 def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
     missing = [
         key
-        for key in ("School", "Shift", "Section", "Exam")
+        for key in ("School", "Class", "Shift", "Section", "Exam")
         if not str(values.get(key, "")).strip()
     ]
     if missing:
@@ -53,7 +54,14 @@ def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
 
     exam_root = Path(exams_dir)
     exam_root.mkdir(parents=True, exist_ok=True)
-    base_name = _safe_folder_name(values["Exam"])
+    folder_parts = ["class{}".format(values["Class"])]
+    group = str(values.get("Group", "")).strip()
+    if group:
+        folder_parts.append(group)
+    folder_parts.extend(
+        (values["Section"], values["Exam"], values["Shift"])
+    )
+    base_name = _safe_folder_name("-".join(folder_parts))
     folder_name = base_name
     suffix = 2
     while (exam_root / folder_name).exists():
@@ -128,3 +136,81 @@ def list_exams(exams_dir=EXAMS_DIR) -> List[Path]:
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
+
+
+def list_archived_exams(exams_dir=EXAMS_DIR) -> List[Path]:
+    archive_root = Path(exams_dir) / ARCHIVED_DIRECTORY
+    if not archive_root.exists():
+        return []
+    return sorted(
+        (
+            path
+            for path in archive_root.iterdir()
+            if path.is_dir() and (path / "settings.txt").is_file()
+        ),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+
+
+def _next_available_path(parent: Path, folder_name: str) -> Path:
+    destination = parent / folder_name
+    suffix = 2
+    while destination.exists():
+        destination = parent / "{}-{}".format(folder_name, suffix)
+        suffix += 1
+    return destination
+
+
+def archive_exam(exam_path, exams_dir=EXAMS_DIR) -> Path:
+    exam_root = Path(exams_dir).resolve()
+    source = Path(exam_path).resolve()
+    if (
+        source.parent != exam_root
+        or source == exam_root / ARCHIVED_DIRECTORY
+        or not source.is_dir()
+        or not (source / "settings.txt").is_file()
+    ):
+        raise ValueError("Select an active exam to archive.")
+
+    archive_root = exam_root / ARCHIVED_DIRECTORY
+    archive_root.mkdir(parents=True, exist_ok=True)
+    destination = _next_available_path(archive_root, source.name)
+    return Path(shutil.move(str(source), str(destination)))
+
+
+def restore_exam(exam_path, exams_dir=EXAMS_DIR) -> Path:
+    exam_root = Path(exams_dir).resolve()
+    archive_root = exam_root / ARCHIVED_DIRECTORY
+    source = Path(exam_path).resolve()
+    if (
+        source.parent != archive_root
+        or not source.is_dir()
+        or not (source / "settings.txt").is_file()
+    ):
+        raise ValueError("Select an archived exam to restore.")
+
+    exam_root.mkdir(parents=True, exist_ok=True)
+    destination = _next_available_path(exam_root, source.name)
+    return Path(shutil.move(str(source), str(destination)))
+
+
+def delete_exam(exam_path, exams_dir=EXAMS_DIR) -> Path:
+    provided_path = Path(exam_path)
+    if provided_path.is_symlink():
+        raise ValueError("Symbolic-link exam folders cannot be deleted.")
+
+    exam_root = Path(exams_dir).resolve()
+    archive_root = (exam_root / ARCHIVED_DIRECTORY).resolve()
+    source = provided_path.resolve()
+    if (
+        source.parent not in (exam_root, archive_root)
+        or source == exam_root
+        or source == archive_root
+        or not source.is_dir()
+        or not (source / "settings.txt").is_file()
+    ):
+        raise ValueError("Select an active or archived exam to delete.")
+
+    shutil.rmtree(source)
+    return source

@@ -1,14 +1,30 @@
-import re
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
+from docx import Document
 
 from config import read_config, write_config
 from excel_store import create_workbooks
-from result_engine import calculate_results
+from result_engine import calculate_results, load_calculation_summary
+
+
+class FakeWordPdfConverter:
+    documents = []
+
+    def __enter__(self):
+        self.documents = []
+        type(self).documents = self.documents
+        return self
+
+    def __exit__(self, _exception_type, _exception, _traceback):
+        return False
+
+    def convert(self, docx_path, pdf_path):
+        self.documents.append(Document(docx_path))
+        Path(pdf_path).write_bytes(b"%PDF-1.4\nmock pdf")
 
 
 class ResultEngineTests(unittest.TestCase):
@@ -28,7 +44,7 @@ class ResultEngineTests(unittest.TestCase):
                     "Subjects": "Bangla,English",
                     "Excel": "written/written",
                     "Totals": "100,100",
-                    "Optional Subjects": "Bangla,English",
+                    "4th Subjects": "Bangla,English",
                 },
             )
             data_dir = root / "data"
@@ -42,7 +58,7 @@ class ResultEngineTests(unittest.TestCase):
             pd.DataFrame({
                 "Roll": [1, 2],
                 "Name": ["Student One", "Student Two"],
-                "Optional": ["English", "Bangla"],
+                "4th Subject": ["English", "Bangla"],
             }).to_excel(data_dir / "names.xlsx", index=False)
             pd.DataFrame({"Roll": [1, 2], "written": [50, 100]}).to_excel(
                 data_dir / "bangla.xlsx", index=False
@@ -51,12 +67,13 @@ class ResultEngineTests(unittest.TestCase):
                 data_dir / "english.xlsx", index=False
             )
 
-            info = calculate_results(
-                settings=read_config(settings_path),
-                generate_pdfs=True,
-                data_dir=data_dir,
-                output_dir=root / "results",
-            )
+            with patch("result_engine.WordPdfConverter", FakeWordPdfConverter):
+                info = calculate_results(
+                    settings=read_config(settings_path),
+                    generate_pdfs=True,
+                    data_dir=data_dir,
+                    output_dir=root / "results",
+                )
 
             result = pd.read_excel(root / "results" / "result_sheet.xlsx", header=None)
             headers = result.iloc[0].tolist()
@@ -65,11 +82,30 @@ class ResultEngineTests(unittest.TestCase):
             self.assertEqual(result.iloc[1, headers.index("Total")], 50)
             self.assertEqual(result.iloc[2, headers.index("Total")], 110)
             self.assertEqual(info["positions"], {2: 1, 1: 2})
-            self.assertTrue(
-                (root / "results" / "mark_sheets" / "mark_sheet_1.pdf").is_file()
+            self.assertEqual(info["grade_distribution"], {"B": 1, "A+": 1})
+            self.assertEqual(info["first_roll"], 2)
+            self.assertEqual(
+                [student["roll"] for student in info["top_students"]],
+                [2, 1],
+            )
+            saved_info = load_calculation_summary(
+                root / "results" / "result_sheet.xlsx"
+            )
+            self.assertEqual(saved_info["passed"], info["passed"])
+            self.assertEqual(saved_info["failed"], info["failed"])
+            self.assertEqual(
+                saved_info["grade_distribution"],
+                info["grade_distribution"],
+            )
+            self.assertEqual(
+                [student["roll"] for student in saved_info["top_students"]],
+                [student["roll"] for student in info["top_students"]],
             )
             self.assertTrue(
-                (root / "results" / "mark_sheets" / "mark_sheet_2.pdf").is_file()
+                (root / "results" / "mark_sheets" / "Mark_Sheet_Roll1.pdf").is_file()
+            )
+            self.assertTrue(
+                (root / "results" / "mark_sheets" / "Mark_Sheet_Roll2.pdf").is_file()
             )
 
     def test_paper_marks_display_separately_and_combine_for_subject_gpa(self):
@@ -122,11 +158,12 @@ class ResultEngineTests(unittest.TestCase):
                 "2nd Paper Written": [70],
             }).to_excel(data_dir / "english.xlsx", index=False)
 
-            calculate_results(
-                settings=read_config(settings_path),
-                data_dir=data_dir,
-                output_dir=root / "results",
-            )
+            with patch("result_engine.WordPdfConverter", FakeWordPdfConverter):
+                calculate_results(
+                    settings=read_config(settings_path),
+                    data_dir=data_dir,
+                    output_dir=root / "results",
+                )
 
             result = pd.read_excel(root / "results" / "result_sheet.xlsx", header=None)
             headers = result.iloc[0].tolist()
@@ -141,24 +178,66 @@ class ResultEngineTests(unittest.TestCase):
             self.assertEqual(student[headers.index("English GPA")], "4.00")
             self.assertEqual(student[headers.index("Total")], 310)
 
-            pdf_bytes = (
-                root / "results" / "mark_sheets" / "mark_sheet_1.pdf"
-            ).read_bytes()
-            content_stream = re.search(
-                rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, re.DOTALL
+            self.assertEqual(len(FakeWordPdfConverter.documents), 1)
+            marks_table = FakeWordPdfConverter.documents[0].tables[2]
+            row_labels = [row.cells[0].text for row in marks_table.rows]
+            self.assertIn("BANGLA 1ST PAPER", row_labels)
+            self.assertIn("ENGLISH 2ND PAPER", row_labels)
+            self.assertEqual(
+                (root / "results" / "mark_sheets" / "Mark_Sheet_Roll1.pdf")
+                .read_bytes()
+                .startswith(b"%PDF-"),
+                True,
             )
-            self.assertIsNotNone(content_stream)
-            pdf_content = zlib.decompress(content_stream.group(1))
-            self.assertIn(b"Bangla 1st Paper", pdf_content)
-            self.assertIn(b"English 2nd Paper", pdf_content)
-            self.assertIn(b"Full", pdf_content)
-            self.assertIn(b"Mark", pdf_content)
-            self.assertIn(b"Written", pdf_content)
-            self.assertIn(b"MCQ", pdf_content)
-            self.assertIn(b"Practical", pdf_content)
-            self.assertIn(b"LG", pdf_content)
-            self.assertIn(b"GP", pdf_content)
-            self.assertIn(b"Total", pdf_content)
+
+    def test_half_yearly_source_marks_match_sample_and_total(self):
+        root = Path(__file__).resolve().parents[1]
+        exam_path = root / "exams" / "class10-science-a-half-yearly-morning"
+        settings = read_config(exam_path / "settings.txt")
+        settings["Group"] = "Science"
+        settings["School Address"] = "College Para, Kurigram"
+
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory)
+            with patch("result_engine.WordPdfConverter", FakeWordPdfConverter):
+                calculate_results(
+                    settings=settings,
+                    data_dir=exam_path / "data",
+                    output_dir=output_path,
+                    mark_sheet_dir=output_path / "mark_sheets",
+                )
+
+            result = pd.read_excel(output_path / "result_sheet.xlsx", header=None)
+            headers = result.iloc[0].tolist()
+            self.assertEqual(result.iloc[1, headers.index("Total")], 947)
+            self.assertIn("Bangladesh and Global Studies", headers)
+            self.assertIn("Information and Communication Technology (ICT)", headers)
+
+            marks_table = FakeWordPdfConverter.documents[0].tables[2]
+            header_table = FakeWordPdfConverter.documents[0].tables[0]
+            self.assertIn(
+                "COLLEGE PARA, KURIGRAM",
+                header_table.cell(0, 1).text,
+            )
+            details_table = FakeWordPdfConverter.documents[0].tables[1]
+            self.assertEqual(details_table.cell(2, 1).text, "SCIENCE")
+            row_by_subject = {
+                row.cells[0].text: row.cells
+                for row in marks_table.rows
+            }
+            self.assertIn(
+                "PHYSICAL EDUCATION, HEALTH SCIENCE AND SPORTS",
+                row_by_subject,
+            )
+            self.assertEqual(row_by_subject["BANGLA 1ST PAPER"][2].text, "51")
+            self.assertEqual(row_by_subject["BANGLA 1ST PAPER"][3].text, "23")
+            self.assertEqual(row_by_subject["BANGLA 2ND PAPER"][2].text, "55")
+            self.assertEqual(row_by_subject["BANGLA 2ND PAPER"][3].text, "26")
+            self.assertEqual(row_by_subject["BANGLA TOTAL :"][7].text, "155")
+            self.assertEqual(row_by_subject["ENGLISH 1ST PAPER"][2].text, "83")
+            self.assertEqual(row_by_subject["ENGLISH 2ND PAPER"][2].text, "86")
+            self.assertEqual(row_by_subject["TOTAL MARKS :"][5].text, "947")
+            self.assertEqual(row_by_subject["TOTAL MARKS :"][9].text, "47")
 
 
 if __name__ == "__main__":

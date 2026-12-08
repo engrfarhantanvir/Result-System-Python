@@ -11,6 +11,20 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 
 DATA_DIR = Path("data")
+_RELIGION_SUBJECTS = {
+    "religion",
+    "islam and moral education",
+    "hindu religion and moral education",
+    "buddhist religion and moral education",
+    "christian religion and moral education",
+}
+
+
+def _fourth_subject_column(columns):
+    for column in ("4th Subject", "Optional"):
+        if column in columns:
+            return column
+    return None
 
 
 def _roll_key(value):
@@ -34,8 +48,55 @@ def _rolls_are_valid(values):
     return True
 
 
-def subject_filename(subject: str) -> str:
+def _legacy_subject_filename(subject: str) -> str:
     return subject.strip().replace(" ", "_").lower() + ".xlsx"
+
+
+def subject_filename(subject: str) -> str:
+    if subject.strip().casefold() in _RELIGION_SUBJECTS:
+        return "religion.xlsx"
+    return _legacy_subject_filename(subject)
+
+
+def _display_mark_column(column: str) -> str:
+    value = str(column).strip()
+    return value[:1].upper() + value[1:]
+
+
+def _normalize_mark_frame_columns(frame):
+    normalized_columns = {}
+    for column in frame.columns:
+        normalized = str(column).strip().casefold()
+        if normalized in {"written", "mcq", "practical"}:
+            normalized_columns[column] = normalized
+    return frame.rename(columns=normalized_columns)
+
+
+def _subject_workbook_path(data_path: Path, subject: str) -> Path:
+    workbook_path = data_path / subject_filename(subject)
+    if workbook_path.exists():
+        return workbook_path
+
+    if subject.strip().casefold() in _RELIGION_SUBJECTS:
+        legacy_path = data_path / _legacy_subject_filename(subject)
+        if legacy_path.exists():
+            return legacy_path
+    return workbook_path
+
+
+def _validate_unique_subject_workbooks(subjects: List[str]) -> None:
+    filenames = {}
+    for subject in subjects:
+        filename = subject_filename(subject)
+        if filename in filenames:
+            raise ValueError(
+                "Subjects {} and {} use the same mark input workbook {}".format(
+                    filenames[filename],
+                    subject,
+                    filename,
+                )
+            )
+        filenames[filename] = subject
 
 
 def _apply_mark_validation(workbook_path, columns, student_count):
@@ -66,8 +127,8 @@ def _apply_optional_validation(workbook_path, optional_subjects, student_count):
             formula1='"{}"'.format(",".join(optional_subjects)),
             allow_blank=False,
         )
-        validation.error = "Choose an optional subject from the configured list."
-        validation.errorTitle = "Invalid optional subject"
+        validation.error = "Choose a 4th subject from the configured list."
+        validation.errorTitle = "Invalid 4th subject"
         worksheet.add_data_validation(validation)
         validation.add("C2:C{}".format(student_count + 1))
     workbook.save(workbook_path)
@@ -84,11 +145,12 @@ def create_workbooks(
         raise ValueError("Subjects, mark columns, and student count are required")
     if len(subjects) != len(mark_columns):
         raise ValueError("Subject count must match mark-column count")
+    _validate_unique_subject_workbooks(subjects)
     optional_subjects = optional_subjects or []
     unknown_optional = sorted(set(optional_subjects) - set(subjects))
     if unknown_optional:
         raise ValueError(
-            "Optional subjects must be selected subjects: {}".format(
+            "4th subjects must be selected subjects: {}".format(
                 ", ".join(unknown_optional)
             )
         )
@@ -101,7 +163,8 @@ def create_workbooks(
         columns = [column.strip() for column in column_string.split(",") if column.strip()]
         if not columns:
             raise ValueError("Subject {} has no mark columns".format(subject))
-        frame = pd.DataFrame(columns=["Roll"] + columns)
+        display_columns = [_display_mark_column(column) for column in columns]
+        frame = pd.DataFrame(columns=["Roll"] + display_columns)
         frame["Roll"] = rolls
         destination = data_path / subject_filename(subject)
         if not destination.exists():
@@ -113,7 +176,7 @@ def create_workbooks(
         pd.DataFrame({
             "Roll": rolls,
             "Name": [None] * student_count,
-            "Optional": [None] * student_count,
+            "4th Subject": [None] * student_count,
         }).to_excel(names_path, index=False)
     if optional_subjects:
         _apply_optional_validation(names_path, optional_subjects, student_count)
@@ -128,12 +191,13 @@ def update_workbooks(
 ) -> Optional[Path]:
     if len(subjects) != len(mark_columns):
         raise ValueError("Subject count must match mark-column count")
+    _validate_unique_subject_workbooks(subjects)
     if student_count <= 0:
         raise ValueError("Student count must be greater than zero")
     unknown_optional = sorted(set(optional_subjects) - set(subjects))
     if unknown_optional:
         raise ValueError(
-            "Optional subjects must be selected subjects: {}".format(
+            "4th subjects must be selected subjects: {}".format(
                 ", ".join(unknown_optional)
             )
         )
@@ -142,6 +206,7 @@ def update_workbooks(
     data_path.mkdir(parents=True, exist_ok=True)
     names_path = data_path / "names.xlsx"
     old_names = pd.read_excel(names_path) if names_path.exists() else pd.DataFrame()
+    fourth_subject_column = _fourth_subject_column(old_names.columns)
     existing_rows = []
     existing_rolls = []
     for _, row in old_names.iterrows():
@@ -172,20 +237,28 @@ def update_workbooks(
             row.get("Name") if row is not None and "Name" in row.index else None
             for row in active_rows
         ],
-        "Optional": [
-            row.get("Optional")
-            if row is not None and "Optional" in row.index
+        "4th Subject": [
+            row.get(fourth_subject_column)
+            if row is not None and fourth_subject_column in row.index
             else None
             for row in active_rows
         ],
     })
     staged_frames = {}
+    legacy_paths_to_remove = set()
     for subject, column_string in zip(subjects, mark_columns):
         columns = [column.strip() for column in column_string.split(",") if column.strip()]
         if not columns:
             raise ValueError("Subject {} has no mark columns".format(subject))
         workbook_path = data_path / subject_filename(subject)
-        old_frame = pd.read_excel(workbook_path) if workbook_path.exists() else pd.DataFrame()
+        source_path = _subject_workbook_path(data_path, subject)
+        if source_path != workbook_path:
+            legacy_paths_to_remove.add(source_path)
+        old_frame = pd.read_excel(source_path) if source_path.exists() else pd.DataFrame()
+        old_columns = {
+            str(column).strip().casefold(): column
+            for column in old_frame.columns
+        }
         old_by_roll = {}
         if not old_frame.empty:
             if "Roll" not in old_frame.columns:
@@ -216,9 +289,14 @@ def update_workbooks(
 
         frame_data = {"Roll": active_rolls}
         for column in columns:
-            frame_data[column] = [
-                old_by_roll[roll].get(column)
-                if roll in old_by_roll and column in old_by_roll[roll].index
+            old_column = old_columns.get(column.casefold())
+            frame_data[_display_mark_column(column)] = [
+                old_by_roll[roll].get(old_column)
+                if (
+                    roll in old_by_roll
+                    and old_column is not None
+                    and old_column in old_by_roll[roll].index
+                )
                 else None
                 for roll in active_rolls
             ]
@@ -287,6 +365,9 @@ def update_workbooks(
     finally:
         shutil.rmtree(staging_path, ignore_errors=True)
 
+    for legacy_path in legacy_paths_to_remove:
+        legacy_path.unlink()
+
     return archive_path
 
 
@@ -302,11 +383,21 @@ def read_workbooks(
         raise FileNotFoundError("Missing {}".format(names_path))
 
     frames = {"names": pd.read_excel(names_path)}
+    resolved_paths = {}
     for subject in subjects:
-        path = data_path / subject_filename(subject)
+        path = _subject_workbook_path(data_path, subject)
+        if path in resolved_paths:
+            raise ValueError(
+                "Subjects {} and {} use the same mark input workbook {}".format(
+                    resolved_paths[path],
+                    subject,
+                    path.name,
+                )
+            )
+        resolved_paths[path] = subject
         if not path.exists():
             raise FileNotFoundError("Missing {}".format(path))
-        frames[subject] = pd.read_excel(path)
+        frames[subject] = _normalize_mark_frame_columns(pd.read_excel(path))
     return frames
 
 
@@ -330,11 +421,11 @@ def entry_status(
         totals = [None] * len(subjects)
 
     for subject, column_string, total in zip(subjects, mark_columns, totals):
-        path = data_path / subject_filename(subject)
+        path = _subject_workbook_path(data_path, subject)
         if not path.exists():
             response.append("Missing workbook for " + subject)
             continue
-        frame = pd.read_excel(path)
+        frame = _normalize_mark_frame_columns(pd.read_excel(path))
         subject_frames[subject] = frame
         errors = []
         if student_count is not None and len(frame) != student_count:
@@ -413,10 +504,11 @@ def entry_status(
             ]
             if missing_names:
                 errors.append("missing student name in row {}".format(", ".join(missing_names)))
-        if optional_subjects and "Optional" not in names.columns:
-            errors.append("missing Optional column")
-        if "Optional" in names.columns:
-            optional_values = names["Optional"]
+        fourth_subject_column = _fourth_subject_column(names.columns)
+        if optional_subjects and fourth_subject_column is None:
+            errors.append("missing 4th Subject column")
+        if fourth_subject_column is not None:
+            optional_values = names[fourth_subject_column]
             invalid_values = []
             for index, value in optional_values.items():
                 if optional_subjects:
@@ -427,9 +519,9 @@ def entry_status(
             if invalid_values:
                 errors.append(
                     (
-                        "choose an optional subject for each student in row {}"
+                        "choose a 4th subject for each student in row {}"
                         if optional_subjects
-                        else "optional subject is not configured in row {}"
+                        else "4th subject is not configured in row {}"
                     ).format(", ".join(invalid_values))
                 )
         if errors:
