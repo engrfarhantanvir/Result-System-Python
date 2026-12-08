@@ -29,11 +29,14 @@ py app.py
 
 ## Exam workflow
 
-1. Select **Create Exam** and enter the exam, school, optional school address, class,
-   shift, section, and student count. A supplied address appears beneath the school name
-   on mark sheets. For classes 9 and 10, select Science, Commerce, or Humanities; classes
-   6 to 8 have no group. The selected group is saved with the exam and shown on its mark
-   sheets.
+1. On startup, choose an active exam from **Exam List** and select **Open Exam** to view
+   its details, or select **Create Exam** to make a new workspace. Enter the exam,
+   school, optional school address, class, shift, section, and student count. A supplied
+   address appears beneath the school name on mark sheets. For classes 9 and 10, select
+   Science, Commerce, or Humanities; classes 6 to 8 have no group. The selected group is
+   saved with the exam and shown on its mark sheets. Workspace pages appear in the sidebar
+   after opening an exam; **Exam List** remains available for switching exams and marks
+   the current workspace with a **SELECTED** label.
 2. Select the subjects. For each one, enter its Excel input-column names and total marks,
    and mark whether it is available as an optional subject.
    For split papers, configure Bangla with `1st Paper CQ`, `1st Paper MCQ`,
@@ -47,14 +50,15 @@ py app.py
    configured mark columns.
 4. Enter student names, optional-subject selections, and marks in those workbooks. Open
    **Check Data** to verify completeness and ensure marks do not exceed subject totals.
-5. Run **Calculation** only after the data check passes. The result workbook and both DOCX
-   and PDF mark sheets are saved inside the selected exam folder. Mark sheets follow the supplied
+5. Open **Results** and run the calculation only after the data check passes. The result
+   workbook and both DOCX and PDF mark sheets are saved inside the selected exam folder.
+   Mark sheets follow the supplied
    academic-transcript layout: entered component and subject marks are printed unchanged,
    while the grand total retains the existing optional-subject adjustment. On Windows,
    Microsoft Word converts each DOCX to PDF; Word must be installed.
    For Bangla and English configured with multiple input columns, both outputs show each
    paper component separately and show one combined subject total and GPA.
-6. Use **Manage Exams** or **Edit Exam** from the exam overview to update an exam's details,
+6. Use **Exam List** or **Edit Exam** from the exam details page to update an exam's details,
    subjects, columns, or student count. Matching names and marks are retained. Before workbook
    structure changes, the original input workbooks are copied to `data/archive/`; removed
    subjects and columns remain recoverable there.

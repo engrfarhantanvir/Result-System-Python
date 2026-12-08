@@ -275,6 +275,7 @@ class ResultSystemApp:
         self.open_full_screen()
         self.current_page = None
         self.nav_buttons = {}
+        self.exam_workspace_open = False
         self.selected_exam_dir = None
         self.calculation_results = {}
 
@@ -356,16 +357,17 @@ class ResultSystemApp:
             font=("Segoe UI", 16, "bold"),
         ).pack(anchor="w", pady=10)
 
+        self.nav_container = tk.Frame(self.sidebar, bg=COLORS["navy"])
+        self.nav_container.pack(fill="x")
         nav_items = [
-            ("check", "Overview"),
-            ("manage", "Manage Exams"),
-            ("setup", "Create Exam"),
+            ("manage", "Exam List"),
+            ("check", "Exam Details"),
             ("status", "Check Data"),
-            ("calculation", "Calculation"),
+            ("calculation", "Results"),
         ]
         for key, label in nav_items:
             button = tk.Button(
-                self.sidebar,
+                self.nav_container,
                 text="  " + label,
                 anchor="w",
                 relief="flat",
@@ -380,7 +382,8 @@ class ResultSystemApp:
                 pady=10,
                 command=lambda page_key=key: self.show_page(page_key),
             )
-            button.pack(fill="x", padx=12, pady=3)
+            if key == "manage":
+                button.pack(fill="x", padx=12, pady=3)
             self.nav_buttons[key] = button
 
         tk.Frame(
@@ -398,7 +401,7 @@ class ResultSystemApp:
         self.content = ttk.Frame(root, style="App.TFrame")
         self.content.pack(side="left", fill="both", expand=True)
         self.page_container = self.content
-        self.show_page("check")
+        self.show_page("manage")
 
     def open_full_screen(self):
         self.root.update_idletasks()
@@ -503,6 +506,13 @@ class ResultSystemApp:
                 fg=COLORS["white"] if name == key else "#EAF1F5",
             )
 
+    def set_exam_workspace_open(self, is_open):
+        self.exam_workspace_open = is_open
+        for key, button in self.nav_buttons.items():
+            button.pack_forget()
+            if key == "manage" or is_open:
+                button.pack(fill="x", padx=12, pady=3)
+
     def show_page(self, key, exam_path=None):
         self.root.unbind_all("<MouseWheel>")
         self.root.unbind_all("<Button-4>")
@@ -537,12 +547,23 @@ class ResultSystemApp:
 
         self.root.after_idle(reset_active_canvas)
 
-    def page_header(self, title, subtitle):
+    def page_header(self, title, subtitle, compact=False):
         header = ttk.Frame(self.content, style="App.TFrame")
-        header.pack(fill="x", padx=28, pady=10)
+        header.pack(
+            fill="x",
+            padx=28,
+            pady=(2, 4) if compact else 10,
+        )
         ttk.Label(header, text=title, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(header, text=subtitle, style="Subtitle.TLabel").pack(anchor="w", pady=10)
-        ttk.Separator(self.content).pack(fill="x", padx=28, pady=10)
+        ttk.Label(header, text=subtitle, style="Subtitle.TLabel").pack(
+            anchor="w",
+            pady=(4, 0) if compact else 10,
+        )
+        ttk.Separator(self.content).pack(
+            fill="x",
+            padx=28,
+            pady=(4, 4) if compact else 10,
+        )
 
     def create_card(self, parent, title, value, accent):
         column = len(parent.winfo_children())
@@ -552,11 +573,11 @@ class ResultSystemApp:
             bg=COLORS["card"],
             highlightbackground=COLORS["border"],
             highlightthickness=1,
-            padx=16,
-            pady=14,
+            padx=12,
+            pady=8,
         )
         card.grid(row=0, column=column, sticky="nsew", padx=0)
-        tk.Frame(card, bg=accent, width=5).pack(side="left", fill="y", padx=10)
+        tk.Frame(card, bg=accent, width=5).pack(side="left", fill="y", padx=8)
         text = tk.Frame(card, bg=COLORS["card"])
         text.pack(side="left", fill="both", expand=True)
         tk.Label(
@@ -572,7 +593,7 @@ class ResultSystemApp:
             bg=COLORS["card"],
             fg=COLORS["navy"],
             font=("Segoe UI", 16, "bold"),
-        ).pack(anchor="w", pady=10)
+        ).pack(anchor="w", pady=5)
         return card
 
     def exam_label(self, exam_path):
@@ -613,69 +634,17 @@ class ResultSystemApp:
         return settings, self.selected_exam_dir
 
     def show_check(self):
-        self.page_header("Exams", "Choose an exam or create a new exam.")
+        self.page_header(
+            "Exam Details",
+            "Details for the selected exam.",
+            compact=True,
+        )
         body = ttk.Frame(self.content, style="App.TFrame")
-        body.pack(fill="both", expand=True, padx=28, pady=8)
+        body.pack(fill="both", expand=True, padx=28, pady=(2, 4))
 
         exam_paths = list_exams()
         if self.selected_exam_dir not in exam_paths:
             self.selected_exam_dir = exam_paths[0] if exam_paths else None
-
-        selector = tk.Frame(
-            body,
-            bg=COLORS["card"],
-            highlightbackground=COLORS["border"],
-            highlightthickness=1,
-            padx=16,
-            pady=12,
-        )
-        selector.pack(fill="x", pady=10)
-        tk.Label(
-            selector,
-            text="SELECT EXAM",
-            bg=COLORS["card"],
-            fg=COLORS["muted"],
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="left", padx=(0, 12))
-        if exam_paths:
-            exam_labels = [self.exam_label(path) for path in exam_paths]
-            selected_index = exam_paths.index(self.selected_exam_dir)
-            exam_picker = ttk.Combobox(
-                selector,
-                values=exam_labels,
-                state="readonly",
-                width=48,
-            )
-            exam_picker.current(selected_index)
-            exam_picker.pack(side="left", fill="x", expand=True)
-
-            def choose_exam(_event=None):
-                index = exam_picker.current()
-                if 0 <= index < len(exam_paths):
-                    self.selected_exam_dir = exam_paths[index]
-                    self.show_page("check")
-
-            exam_picker.bind("<<ComboboxSelected>>", choose_exam)
-        ttk.Button(
-            selector,
-            text="Create Exam",
-            style="Primary.TButton",
-            command=lambda: self.show_page("setup"),
-        ).pack(side="right", padx=(12, 0))
-        if self.selected_exam_dir is not None:
-            ttk.Button(
-                selector,
-                text="Edit Exam",
-                command=lambda: self.show_page("edit"),
-            ).pack(side="right", padx=(12, 0))
-            ttk.Button(
-                selector,
-                text="Duplicate Exam",
-                command=lambda: self.show_page(
-                    "duplicate",
-                    exam_path=self.selected_exam_dir,
-                ),
-            ).pack(side="right", padx=(12, 0))
 
         if self.selected_exam_dir is None:
             tk.Label(
@@ -722,7 +691,7 @@ class ResultSystemApp:
             return
 
         cards = tk.Frame(body, bg=COLORS["canvas"])
-        cards.pack(fill="x", pady=10)
+        cards.pack(fill="x", pady=6)
         self.create_card(cards, "School", settings["School"], COLORS["teal"])
         self.create_card(cards, "Class", "Class " + settings["Class"], COLORS["navy"])
         self.create_card(cards, "Students", settings["Number of Students"], COLORS["emerald"])
@@ -733,7 +702,7 @@ class ResultSystemApp:
             highlightbackground=COLORS["border"],
             highlightthickness=1,
         )
-        exam_card.pack(fill="x", pady=10)
+        exam_card.pack(fill="x", pady=6)
         tk.Label(
             exam_card,
             text="EXAM INFORMATION",
@@ -741,10 +710,10 @@ class ResultSystemApp:
             fg=COLORS["muted"],
             font=("Segoe UI", 9, "bold"),
             padx=16,
-            pady=10,
+            pady=6,
         ).pack(anchor="w")
 
-        details = tk.Frame(exam_card, bg=COLORS["card"], padx=16, pady=10)
+        details = tk.Frame(exam_card, bg=COLORS["card"], padx=16, pady=4)
         details.pack(fill="x")
         values = [
             ("Exam", settings["Exam"]),
@@ -768,7 +737,7 @@ class ResultSystemApp:
                 bg=COLORS["card"],
                 fg=COLORS["text"],
                 font=("Segoe UI", 11, "bold"),
-            ).grid(row=1, column=index, sticky="w", pady=10)
+            ).grid(row=1, column=index, sticky="w", pady=(5, 2))
 
         subject_card = tk.Frame(
             body,
@@ -784,10 +753,10 @@ class ResultSystemApp:
             fg=COLORS["muted"],
             font=("Segoe UI", 9, "bold"),
             padx=16,
-            pady=10,
+            pady=6,
         ).pack(anchor="w")
 
-        table = tk.Frame(subject_card, bg=COLORS["card"], padx=16, pady=10)
+        table = tk.Frame(subject_card, bg=COLORS["card"], padx=16, pady=4)
         table.pack(fill="both", expand=True)
         for column, title in enumerate(("Subject", "Mark Columns", "Total")):
             tk.Label(
@@ -797,7 +766,7 @@ class ResultSystemApp:
                 fg=COLORS["navy"],
                 font=("Segoe UI", 9, "bold"),
                 padx=8,
-                pady=7,
+                pady=5,
                 anchor="w",
             ).grid(row=0, column=column, sticky="ew", padx=10)
             table.grid_columnconfigure(column, weight=1)
@@ -815,44 +784,32 @@ class ResultSystemApp:
                     padx=8,
                     pady=5,
                     anchor="w",
-                ).grid(row=row, column=column, sticky="ew", padx=10, pady=10)
+                ).grid(row=row, column=column, sticky="ew", padx=10, pady=3)
 
     def show_exam_manager(self):
         self.page_header(
-            "Manage Exams",
-            "Search, organize, and archive exam workspaces without deleting their files.",
+            "Select an Exam",
+            "Choose an active exam to view its details, or create and manage exam workspaces.",
+            compact=True,
         )
         body = ttk.Frame(self.content, style="App.TFrame")
-        body.pack(fill="both", expand=True, padx=28, pady=8)
+        body.pack(fill="both", expand=True, padx=28, pady=(2, 4))
 
         toolbar = tk.Frame(body, bg=COLORS["canvas"])
-        toolbar.pack(fill="x", pady=(4, 10))
+        toolbar.pack(fill="x", pady=(0, 5))
         tk.Label(
             toolbar,
             text="Search exams",
             bg=COLORS["canvas"],
             fg=COLORS["muted"],
             font=("Segoe UI", 9, "bold"),
+            width=12,
+            anchor="w",
         ).pack(side="left", padx=(0, 8))
         search_var = tk.StringVar()
         search = ttk.Entry(toolbar, textvariable=search_var, width=32)
         search.pack(side="left", fill="x", expand=True)
         scope_var = tk.StringVar(value="Active")
-        tk.Label(
-            toolbar,
-            text="Show",
-            bg=COLORS["canvas"],
-            fg=COLORS["muted"],
-            font=("Segoe UI", 8, "bold"),
-        ).pack(side="left", padx=(10, 4))
-        scope = ttk.Combobox(
-            toolbar,
-            textvariable=scope_var,
-            values=("Active", "Archived", "All"),
-            state="readonly",
-            width=12,
-        )
-        scope.pack(side="left", padx=8)
         ttk.Button(
             toolbar,
             text="Create Exam",
@@ -861,7 +818,24 @@ class ResultSystemApp:
         ).pack(side="right")
 
         filter_row = tk.Frame(body, bg=COLORS["canvas"])
-        filter_row.pack(fill="x", pady=(0, 10))
+        filter_row.pack(fill="x", pady=(0, 6))
+        tk.Label(
+            filter_row,
+            text="Show",
+            bg=COLORS["canvas"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 9, "bold"),
+            width=12,
+            anchor="w",
+        ).pack(side="left", padx=(0, 8))
+        scope = ttk.Combobox(
+            filter_row,
+            textvariable=scope_var,
+            values=("Active", "Archived", "All"),
+            state="readonly",
+            width=12,
+        )
+        scope.pack(side="left", padx=(0, 12))
         filter_vars = {
             key: tk.StringVar(value="All")
             for key in ("Class", "Group", "Section", "Shift")
@@ -905,7 +879,7 @@ class ResultSystemApp:
         ).pack(side="left")
         tk.Label(
             list_header,
-            text="Select a card to enable its actions",
+            text="SELECTED marks the current exam. Select a card to switch exams.",
             bg=COLORS["card"],
             fg=COLORS["muted"],
             font=("Segoe UI", 8),
@@ -980,18 +954,21 @@ class ResultSystemApp:
                 )
                 return
             self.selected_exam_dir = exam_path
+            self.set_exam_workspace_open(True)
             self.show_page("check")
 
         def edit_selected():
             record = selected_record()
             if record is not None and not record[1]:
                 self.selected_exam_dir = record[0]
+                self.set_exam_workspace_open(True)
                 self.show_page("edit")
 
         def duplicate_selected():
             record = selected_record()
             if record is not None and not record[1]:
                 self.selected_exam_dir = record[0]
+                self.set_exam_workspace_open(True)
                 self.show_page("duplicate", exam_path=record[0])
 
         def archive_or_restore_selected():
@@ -1028,6 +1005,7 @@ class ResultSystemApp:
                 ):
                     active_exams = list_exams()
                     self.selected_exam_dir = active_exams[0] if active_exams else None
+                    self.set_exam_workspace_open(False)
             refresh()
 
         def delete_selected():
@@ -1067,6 +1045,7 @@ class ResultSystemApp:
             ):
                 active_exams = list_exams()
                 self.selected_exam_dir = active_exams[0] if active_exams else None
+                self.set_exam_workspace_open(False)
             refresh()
             messagebox.showinfo(
                 "Exam Deleted",
@@ -1276,6 +1255,21 @@ class ResultSystemApp:
                     wraplength=300,
                     justify="left",
                 ).pack(side="left", fill="x", expand=True)
+                is_open_exam = (
+                    self.exam_workspace_open
+                    and self.selected_exam_dir is not None
+                    and self.selected_exam_dir.resolve() == exam_path.resolve()
+                )
+                if is_open_exam:
+                    tk.Label(
+                        card_header,
+                        text="SELECTED",
+                        bg=COLORS["teal"],
+                        fg=COLORS["white"],
+                        font=("Segoe UI", 7, "bold"),
+                        padx=8,
+                        pady=4,
+                    ).pack(side="right", padx=(8, 0))
                 tk.Label(
                     card_header,
                     text="ARCHIVED" if archived else "ACTIVE",
@@ -1336,7 +1330,11 @@ class ResultSystemApp:
             if not visible_cards:
                 tk.Label(
                     cards_frame,
-                    text="No exams match the current search and filters.",
+                    text=(
+                        "No exams yet. Create an exam to get started."
+                        if not exam_records
+                        else "No exams match the current search and filters."
+                    ),
                     bg=COLORS["card"],
                     fg=COLORS["muted"],
                     font=("Segoe UI", 10),
@@ -1351,6 +1349,20 @@ class ResultSystemApp:
         for filter_box in filter_boxes.values():
             filter_box.bind("<<ComboboxSelected>>", refresh)
         search_var.trace_add("write", refresh)
+        def clear_filters():
+            search_was_empty = not search_var.get()
+            scope_var.set("All")
+            for filter_var in filter_vars.values():
+                filter_var.set("All")
+            search_var.set("")
+            if search_was_empty:
+                refresh()
+
+        ttk.Button(
+            filter_row,
+            text="Clear Filters",
+            command=clear_filters,
+        ).pack(side="left", padx=(0, 12))
         refresh()
 
     def show_setup(
@@ -1801,6 +1813,7 @@ class ResultSystemApp:
                     messagebox.showinfo("Edit Exam", message)
                 else:
                     self.selected_exam_dir = create_exam(content)
+                    self.set_exam_workspace_open(True)
                     messagebox.showinfo(
                         title,
                         (
@@ -1818,7 +1831,9 @@ class ResultSystemApp:
         ttk.Button(
             action_frame,
             text="Cancel",
-            command=lambda: self.show_page("check"),
+            command=lambda: self.show_page(
+                "check" if self.exam_workspace_open else "manage"
+            ),
         ).pack(side="left")
         ttk.Button(
             action_frame,
@@ -1837,11 +1852,12 @@ class ResultSystemApp:
 
     def show_status(self):
         self.page_header(
-            "Data Check",
+            "Check Data",
             "Review workbook completeness before calculating exam results.",
+            compact=True,
         )
         body = ttk.Frame(self.content, style="App.TFrame")
-        body.pack(fill="both", expand=True, padx=28, pady=8)
+        body.pack(fill="both", expand=True, padx=28, pady=(2, 4))
         exam_path = None
         settings = {}
         try:
@@ -1879,14 +1895,14 @@ class ResultSystemApp:
             bg=COLORS["card"],
             highlightbackground=COLORS["border"],
             highlightthickness=1,
-            padx=14,
-            pady=11,
+            padx=12,
+            pady=8,
         )
-        summary.pack(fill="x", pady=(8, 10))
+        summary.pack(fill="x", pady=(4, 6))
         tk.Frame(summary, bg=status_color, width=4).pack(
             side="left",
             fill="y",
-            padx=(0, 11),
+            padx=(0, 9),
         )
         summary_text = tk.Frame(summary, bg=COLORS["card"])
         summary_text.pack(side="left", fill="both", expand=True)
@@ -1916,7 +1932,7 @@ class ResultSystemApp:
             anchor="w",
             justify="left",
             wraplength=900,
-        ).pack(anchor="w", pady=(5, 0))
+        ).pack(anchor="w", pady=(3, 0))
 
         list_card = tk.Frame(
             body,
@@ -1925,7 +1941,7 @@ class ResultSystemApp:
             highlightthickness=1,
         )
         list_card.pack(fill="both", expand=True)
-        list_header = tk.Frame(list_card, bg=COLORS["card"], padx=14, pady=8)
+        list_header = tk.Frame(list_card, bg=COLORS["card"], padx=14, pady=6)
         list_header.pack(fill="x")
         tk.Label(
             list_header,
@@ -1957,15 +1973,15 @@ class ResultSystemApp:
                 bg="#F8FAFC",
                 highlightbackground=COLORS["border"],
                 highlightthickness=1,
-                padx=9,
-                pady=7,
+                padx=8,
+                pady=5,
             )
             row.grid(
                 row=index // 2,
                 column=column,
                 sticky="ew",
                 padx=(0, 5) if column == 0 else (5, 0),
-                pady=3,
+                pady=2,
             )
             indicator = tk.Frame(row, bg=COLORS["card"], width=23, height=23)
             indicator.pack(side="left", padx=(0, 8))
@@ -2007,7 +2023,7 @@ class ResultSystemApp:
             ).pack(side="right", padx=(12, 0))
 
         actions = ttk.Frame(body, style="App.TFrame")
-        actions.pack(fill="x", pady=(12, 0))
+        actions.pack(fill="x", pady=(8, 0))
         ttk.Button(
             actions,
             text="Refresh Checks",
@@ -2021,19 +2037,23 @@ class ResultSystemApp:
             ).pack(side="right")
 
     def show_calculation(self):
-        self.page_header("Calculation", "Generate the result sheet and individual PDF mark sheets.")
+        self.page_header(
+            "Results",
+            "Generate the result sheet and individual PDF mark sheets.",
+            compact=True,
+        )
         body = ttk.Frame(self.content, style="App.TFrame")
-        body.pack(fill="both", expand=True, padx=28, pady=8)
+        body.pack(fill="both", expand=True, padx=28, pady=(2, 4))
 
         intro = tk.Frame(
             body,
             bg=COLORS["card"],
             highlightbackground=COLORS["border"],
             highlightthickness=1,
-            padx=14,
-            pady=10,
+            padx=12,
+            pady=8,
         )
-        intro.pack(fill="x", pady=(6, 8))
+        intro.pack(fill="x", pady=(4, 6))
         intro_text = tk.Frame(intro, bg=COLORS["card"])
         intro_text.pack(side="left", fill="x", expand=True)
         intro_title = tk.Label(
@@ -2051,7 +2071,7 @@ class ResultSystemApp:
             fg=COLORS["muted"],
             font=("Segoe UI", 8),
         )
-        intro_description.pack(anchor="w", pady=(3, 0))
+        intro_description.pack(anchor="w", pady=(2, 0))
 
         action = tk.Frame(intro, bg=COLORS["card"])
         action.pack(side="right", padx=(12, 0))
