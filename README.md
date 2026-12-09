@@ -41,7 +41,10 @@ py app.py
    and mark whether it is available as an optional subject.
    For split papers, configure Bangla with `1st Paper CQ`, `1st Paper MCQ`,
    `2nd Paper CQ`, and `2nd Paper MCQ`; configure English with `1st Paper Written`
-   and `2nd Paper Written`.
+   and `2nd Paper Written`. The exam setup also has an optional **Require individual
+   component pass** setting, off by default. When enabled, each MCQ, CQ/written, or
+   practical component must reach one-third of its full mark (rounded) or that subject
+   receives a failing grade.
 3. The app creates a descriptive folder such as
    `exams/class10-science-a-half-yearly-morning/` with `settings.txt` and a `data/`
    directory. The folder name uses the class, selected group (if any), section, exam name,

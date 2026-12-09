@@ -3,11 +3,15 @@ from pathlib import Path
 from typing import Dict, List
 
 import pandas as pd
+from openpyxl import load_workbook
+from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from config import (
+    canonical_subject_name,
     get_component_full_mark,
     is_no_gpa_subject,
     load_subject_map,
+    load_subject_workbook_names,
     read_config,
 )
 from excel_store import DATA_DIR, read_workbooks
@@ -137,7 +141,15 @@ def calculate_results(
     mark_groups = settings["_Excel"]
     totals = [float(value) for value in settings["_Totals"]]
     optional_subjects = settings.get("_OptionalSubjects", subjects)
-    frames = read_workbooks(data_dir=data_dir, subjects=subjects)
+    subject_display_names = load_subject_workbook_names(
+        settings["Class"],
+        settings.get("Group"),
+    )
+    frames = read_workbooks(
+        data_dir=data_dir,
+        subjects=subjects,
+        workbook_names=subject_display_names,
+    )
     names = frames["names"]
 
     if "Name" not in names.columns:
@@ -186,20 +198,24 @@ def calculate_results(
         if is_no_gpa_subject(subject):
             continue
         columns = [column.strip() for column in column_string.split(",") if column.strip()]
+        header_subject = subject_display_names.get(
+            subject,
+            canonical_subject_name(subject),
+        )
         split_subject = (
             subject.strip().casefold() in {"bangla", "english"}
             and len(columns) > 1
         )
         if split_subject:
             output_headers.extend(
-                "{} {}".format(subject, column) for column in columns
+                "{} {}".format(header_subject, column) for column in columns
             )
             output_headers.extend(
-                ["{} Total".format(subject), "{} GPA".format(subject)]
+                ["{} Total".format(header_subject)]
             )
         else:
-            output_headers.append(subject)
-    output_headers.extend(["Total", "GPA", "Position"])
+            output_headers.append(header_subject)
+    output_headers.extend(["Total", "GPA", "Position", "Pass/Fail"])
     output_rows = [output_headers]
     ranking_rows = []
     student_details = []
@@ -279,6 +295,7 @@ def calculate_results(
                 )
 
             marks = []
+            component_pass_failed = False
             for column in columns:
                 value = mark_row[column]
                 if pd.isna(value):
@@ -300,6 +317,18 @@ def calculate_results(
                     subject,
                     column,
                 )
+                normalized_column = column.casefold()
+                is_pass_required_component = any(
+                    component in normalized_column
+                    for component in ("mcq", "cq", "written", "practical")
+                )
+                if (
+                    settings.get("_RequireIndividualComponentPass", False)
+                    and is_pass_required_component
+                    and component_full_mark > 0
+                    and numeric_mark < round(component_full_mark / 3)
+                ):
+                    component_pass_failed = True
                 if component_full_mark > 0 and numeric_mark > component_full_mark:
                     raise ValueError(
                         "Marks exceed the full mark of {} for {} ({})".format(
@@ -327,7 +356,11 @@ def calculate_results(
                 calculated_mark = optional_subject_mark(calculated_mark)
             subject_marks.append(calculated_mark)
             gpa_marks.append(calculated_mark)
-            subject_gp = grade_point(marks, total)
+            subject_gp = (
+                0.0
+                if component_pass_failed
+                else grade_point(marks, total)
+            )
             subject_gps.append(subject_gp)
             if subject == optional_subject:
                 gpa_optional_index = len(subject_gps) - 1
@@ -338,12 +371,9 @@ def calculate_results(
             )
             if split_subject:
                 subject_output.extend(marks)
-                subject_output.extend([
-                    sum(marks),
-                    "{:.2f}".format(subject_gp),
-                ])
+                subject_output.append(sum(marks))
             else:
-                subject_output.append("{:.2f}".format(subject_gp))
+                subject_output.append(sum(marks))
 
         gpa = calculate_gpa(subject_gps, gpa_optional_index)
         ranking_rows.append((roll, gpa, sum(gpa_marks)))
@@ -369,9 +399,23 @@ def calculate_results(
     positions = merit_positions(ranking_rows)
     for row, detail in zip(output_rows[1:], student_details):
         row.append(positions[detail["roll"]])
+        row.append("Pass" if detail["gpa"] > 0 else "Fail")
 
     result_frame = pd.DataFrame(output_rows)
-    result_frame.to_excel(output_path / "result_sheet.xlsx", index=False, header=False)
+    result_sheet_path = output_path / "result_sheet.xlsx"
+    result_frame.to_excel(result_sheet_path, index=False, header=False)
+    workbook = load_workbook(result_sheet_path)
+    worksheet = workbook.active
+    result_table = Table(displayName="ResultTable", ref=worksheet.dimensions)
+    result_table.tableStyleInfo = TableStyleInfo(
+        name="TableStyleMedium2",
+        showFirstColumn=False,
+        showLastColumn=False,
+        showRowStripes=True,
+        showColumnStripes=False,
+    )
+    worksheet.add_table(result_table)
+    workbook.save(result_sheet_path)
 
     if generate_pdfs:
         with WordPdfConverter() as converter:
@@ -396,6 +440,7 @@ def calculate_results(
                     optional_subject=detail["optional"],
                     output_dir=pdf_output_dir,
                     converter=converter,
+                    subject_display_names=subject_display_names,
                 )
 
     gpa_values = [detail["gpa"] for detail in student_details]

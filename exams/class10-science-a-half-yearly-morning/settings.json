@@ -1,0 +1,239 @@
+{
+  "School": {
+    "Name": "Kurigram High School",
+    "Address": "College Para, Kurigram",
+    "Shortcut": "KHS"
+  },
+  "Exam": {
+    "Name": "Half Yearly",
+    "Year": 2026,
+    "DisplayName": "Half Yearly-2026"
+  },
+  "Class": {
+    "Name": "10",
+    "Group": "Science",
+    "Shift": "Morning",
+    "Section": "A"
+  },
+  "Students": {
+    "Count": 1
+  },
+  "Subjects": [
+    {
+      "Name": "Bangla",
+      "Code": "101",
+      "Optional": false,
+      "MarkColumns": [
+        "1st Paper CQ",
+        "1st Paper MCQ",
+        "2nd Paper CQ",
+        "2nd Paper MCQ"
+      ],
+      "Papers": [
+        {
+          "Name": "1st Paper",
+          "Written": 70,
+          "MCQ": 30,
+          "Practical": 0,
+          "Total": 100
+        },
+        {
+          "Name": "2nd Paper",
+          "Written": 70,
+          "MCQ": 30,
+          "Practical": 0,
+          "Total": 100
+        }
+      ],
+      "Components": null,
+      "Total": 200
+    },
+    {
+      "Name": "English",
+      "Code": "107",
+      "Optional": false,
+      "MarkColumns": [
+        "1st Paper Written",
+        "2nd Paper Written"
+      ],
+      "Papers": [
+        {
+          "Name": "1st Paper",
+          "Written": 100,
+          "MCQ": 0,
+          "Practical": 0,
+          "Total": 100
+        },
+        {
+          "Name": "2nd Paper",
+          "Written": 100,
+          "MCQ": 0,
+          "Practical": 0,
+          "Total": 100
+        }
+      ],
+      "Components": null,
+      "Total": 200
+    },
+    {
+      "Name": "Mathematics",
+      "Code": "109",
+      "Optional": false,
+      "MarkColumns": [
+        "written",
+        "mcq"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 70,
+        "MCQ": 30
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Islam and Moral Education",
+      "Code": "111",
+      "Optional": false,
+      "MarkColumns": [
+        "written",
+        "mcq"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 70,
+        "MCQ": 30
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Higher Mathematics",
+      "Code": "126",
+      "Optional": true,
+      "MarkColumns": [
+        "written",
+        "mcq",
+        "practical"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 50,
+        "MCQ": 25,
+        "Practical": 25
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Physics",
+      "Code": "136",
+      "Optional": false,
+      "MarkColumns": [
+        "written",
+        "mcq",
+        "practical"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 50,
+        "MCQ": 25,
+        "Practical": 25
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Chemistry",
+      "Code": "137",
+      "Optional": false,
+      "MarkColumns": [
+        "written",
+        "mcq",
+        "practical"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 50,
+        "MCQ": 25,
+        "Practical": 25
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Biology",
+      "Code": "138",
+      "Optional": true,
+      "MarkColumns": [
+        "written",
+        "mcq",
+        "practical"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 50,
+        "MCQ": 25,
+        "Practical": 25
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Physical Education, Health Science and Sports",
+      "Code": "147",
+      "Optional": false,
+      "MarkColumns": [
+        "CA"
+      ],
+      "Papers": null,
+      "Components": {
+        "CA": 50
+      },
+      "Total": 50
+    },
+    {
+      "Name": "Bangladesh and Global Studies",
+      "Code": "150",
+      "Optional": false,
+      "MarkColumns": [
+        "written",
+        "mcq"
+      ],
+      "Papers": null,
+      "Components": {
+        "Written": 70,
+        "MCQ": 30
+      },
+      "Total": 100
+    },
+    {
+      "Name": "Information and Communication Technology (ICT)",
+      "Code": "154",
+      "Optional": false,
+      "MarkColumns": [
+        "mcq",
+        "practical"
+      ],
+      "Papers": null,
+      "Components": {
+        "MCQ": 25,
+        "Practical": 25
+      },
+      "Total": 50
+    },
+    {
+      "Name": "Career Education",
+      "Code": "156",
+      "Optional": false,
+      "MarkColumns": [
+        "CA"
+      ],
+      "Papers": null,
+      "Components": {
+        "CA": 50
+      },
+      "Total": 50
+    }
+  ],
+  "Rules": {
+    "RequireIndividualComponentPass": true
+  },
+  "Workbook": {
+    "Version": 2
+  }
+}

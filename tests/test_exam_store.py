@@ -17,6 +17,55 @@ from exam_store import (
 
 
 class ExamStoreTests(unittest.TestCase):
+    def test_create_exam_appends_year_to_name_and_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            values = {
+                "School": "Test School",
+                "Class": "10",
+                "Group": "Science",
+                "Shift": "Morning",
+                "Section": "A",
+                "Exam": "Half Yearly",
+                "Year": "2026",
+                "Number of Students": "1",
+                "Subjects": "Bangla",
+                "Excel": "written",
+                "Totals": "100",
+                "Optional Subjects": "",
+            }
+
+            exam_path = create_exam(values, exams_dir=Path(directory) / "exams")
+
+            self.assertEqual(
+                exam_path.name,
+                "ts-half-yearly-26-c10-sci-a-morning",
+            )
+            settings = read_config(exam_path / "settings.json")
+            self.assertEqual(settings["Exam"], "Half Yearly-2026")
+            self.assertEqual(settings["Year"], "2026")
+
+    def test_create_exam_uses_distribution_name_for_workbook_filename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subject = "Physical Education, Health Science and Sports"
+            values = {
+                "School": "Test School",
+                "Class": "10",
+                "Group": "Science",
+                "Shift": "Morning",
+                "Section": "A",
+                "Exam": "Annual",
+                "Number of Students": "1",
+                "Subjects": "|".join([subject, "Chemistry"]),
+                "Excel": "CA/written,mcq,practical",
+                "Totals": "50,100",
+            }
+
+            exam_path = create_exam(values, exams_dir=Path(directory) / "exams")
+
+            self.assertTrue(
+                (exam_path / "data" / "Phy. Edu. Health Sci. & Sports.xlsx").exists()
+            )
+
     def test_create_exam_with_full_class_10_distribution(self):
         with tempfile.TemporaryDirectory() as directory:
             subjects = [
@@ -52,9 +101,9 @@ class ExamStoreTests(unittest.TestCase):
 
             self.assertEqual(
                 exam_path.name,
-                "class10-science-a-half-yearly-morning",
+                "ts-half-yearly-c10-sci-a-morning",
             )
-            settings = read_config(exam_path / "settings.txt")
+            settings = read_config(exam_path / "settings.json")
             self.assertEqual(len(settings["_Subjects"]), len(settings["_Excel"]))
             self.assertEqual(len(settings["_Subjects"]), len(settings["_Totals"]))
             self.assertEqual(settings["Group"], "Science")
@@ -78,7 +127,7 @@ class ExamStoreTests(unittest.TestCase):
             archive_path = update_exam(exam_path, values)
 
             self.assertIsNone(archive_path)
-            settings_path = exam_path / "settings.txt"
+            settings_path = exam_path / "settings.json"
             self.assertTrue(settings_path.is_file())
             settings = read_config(settings_path)
             self.assertEqual(settings["_Subjects"], ["Physics", "Mathematics"])
@@ -100,7 +149,7 @@ class ExamStoreTests(unittest.TestCase):
             exam_path = create_exam(values, exams_dir=Path(directory) / "exams")
 
             self.assertEqual(exam_path.parent, Path(directory) / "exams")
-            settings = read_config(exam_path / "settings.txt")
+            settings = read_config(exam_path / "settings.json")
             self.assertEqual(settings["Shift"], "Morning")
             self.assertEqual(settings["_OptionalSubjects"], ["English"])
             self.assertTrue((exam_path / "data" / "bangla.xlsx").is_file())
@@ -129,8 +178,8 @@ class ExamStoreTests(unittest.TestCase):
             second = create_exam(values, exams_dir=root)
 
             self.assertNotEqual(first, second)
-            self.assertEqual(first.name, "class8-a-annual-exam-morning")
-            self.assertEqual(second.name, "class8-a-annual-exam-morning-2")
+            self.assertEqual(first.name, "ts-annual-exam-c8-a-morning")
+            self.assertEqual(second.name, "ts-annual-exam-c8-a-morning-2")
 
     def test_edit_preserves_matching_entries_and_archives_original_workbooks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -182,7 +231,7 @@ class ExamStoreTests(unittest.TestCase):
             archived_bangla = pd.read_excel(archive_path / "bangla.xlsx")
             self.assertEqual(archived_bangla["written"].tolist(), [80, 70])
             self.assertEqual(
-                read_config(exam_path / "settings.txt")["_StudentCount"],
+                read_config(exam_path / "settings.json")["_StudentCount"],
                 3,
             )
 
@@ -234,7 +283,10 @@ class ExamStoreTests(unittest.TestCase):
             exam_path = exam_root / "class8-a-annual"
             data_dir = exam_path / "data"
             data_dir.mkdir(parents=True)
-            (exam_path / "settings.txt").write_text("Exam: Annual\n", encoding="utf-8")
+            (exam_path / "settings.json").write_text(
+                '{"School":{"Name":"Test"},"Exam":{"Name":"Annual","Year":2026},"Class":{"Name":"8","Section":"A"},"Students":{"Count":1},"Subjects":[]}',
+                encoding="utf-8",
+            )
             (data_dir / "marks.xlsx").write_text("preserved", encoding="utf-8")
 
             archived_path = archive_exam(exam_path, exams_dir=exam_root)

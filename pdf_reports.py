@@ -12,7 +12,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Mm, Pt
 
-from config import is_no_gpa_subject, load_mark_distribution
+from config import canonical_subject_name, is_no_gpa_subject, load_mark_distribution
 from grades import grade_name, grade_point
 
 
@@ -59,13 +59,15 @@ def _format_gpa(value):
     return "{:.2f}".format(float(value))
 
 
-def _display_subject(subject):
-    value = str(subject).strip()
+def _display_subject(subject, subject_display_names=None):
+    value = (subject_display_names or {}).get(subject)
+    if value is None:
+        value = canonical_subject_name(subject)
     return value.upper()
 
 
-def _display_optional_subject(subject):
-    return str(subject or "").upper()
+def _display_optional_subject(subject, subject_display_names=None):
+    return _display_subject(subject or "", subject_display_names)
 
 
 def _set_cell_shading(cell, fill):
@@ -239,6 +241,7 @@ def _row_values(
     distribution,
     no_gpa=False,
     subject_label=None,
+    subject_display_names=None,
 ):
     subject_total = sum(mark for _name, mark in subject_components)
     full_mark = sum(
@@ -254,7 +257,7 @@ def _row_values(
         else:
             grade = ""
         return [
-            _display_subject(subject_label or subject),
+            _display_subject(subject_label or subject, subject_display_names),
             _format_number(full_mark),
             "",
             "",
@@ -269,7 +272,7 @@ def _row_values(
     component_values = _component_marks(subject_components)
     if subject_label:
         return [
-            _display_subject(subject_label),
+            _display_subject(subject_label, subject_display_names),
             _format_number(full_mark),
             "",
             "",
@@ -282,7 +285,7 @@ def _row_values(
         ]
 
     return [
-        _display_subject(subject_label or subject),
+        _display_subject(subject_label or subject, subject_display_names),
         _format_number(full_mark),
         _format_number(component_values.get("CRE")),
         _format_number(component_values.get("MCQ")),
@@ -387,6 +390,7 @@ def create_mark_sheet_docx(
     optional_subject=None,
     group="",
     school_address="",
+    subject_display_names=None,
 ):
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
@@ -504,7 +508,7 @@ def create_mark_sheet_docx(
             "GROUP",
             str(group).upper(),
             "4TH PAPER",
-            _display_optional_subject(optional_subject),
+            _display_optional_subject(optional_subject, subject_display_names),
         ],
     ]
     for row_index, values in enumerate(detail_rows):
@@ -588,7 +592,10 @@ def create_mark_sheet_docx(
                 _append_mark_row(
                     mark_table,
                     [
-                        "{} {} PAPER".format(_display_subject(subject), paper.upper()),
+                        "{} {} PAPER".format(
+                            _display_subject(subject, subject_display_names),
+                            paper.upper(),
+                        ),
                         _format_number(paper_full_mark),
                         _format_number(paper_values.get("CRE")),
                         _format_number(paper_values.get("MCQ")),
@@ -609,7 +616,10 @@ def create_mark_sheet_docx(
                         subject_components,
                         grades_by_subject.get(subject, ""),
                         distribution,
-                        subject_label="{} TOTAL :".format(_display_subject(subject)),
+                        subject_label="{} TOTAL :".format(
+                            _display_subject(subject, subject_display_names)
+                        ),
+                        subject_display_names=subject_display_names,
                     ),
                     fill="F2F4F8",
                 )
@@ -622,6 +632,7 @@ def create_mark_sheet_docx(
                 subject_components,
                 grades_by_subject.get(subject, ""),
                 distribution,
+                subject_display_names=subject_display_names,
             ),
         )
 
@@ -655,6 +666,7 @@ def create_mark_sheet_docx(
                 "",
                 distribution,
                 no_gpa=True,
+                subject_display_names=subject_display_names,
             ),
         )
 
@@ -847,6 +859,7 @@ def generate_mark_sheet(
     converter=None,
     group="",
     school_address="",
+    subject_display_names=None,
 ):
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
@@ -869,6 +882,7 @@ def generate_mark_sheet(
         optional_subject=optional_subject,
         group=group,
         school_address=school_address,
+        subject_display_names=subject_display_names,
     )
     pdf_path = output_path / "Mark_Sheet_Roll{}.pdf".format(roll)
     pending_pdf = output_path / ".Mark_Sheet_Roll{}.pending.pdf".format(roll)

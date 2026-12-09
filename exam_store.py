@@ -3,7 +3,7 @@ import shutil
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from config import read_config, write_config
+from config import load_subject_workbook_names, read_config, write_config
 from excel_store import create_workbooks, update_workbooks
 
 
@@ -43,7 +43,44 @@ def _safe_folder_name(name: str) -> str:
     return slug[:100]
 
 
+def _with_year_in_exam_name(values: Dict[str, str]) -> Dict[str, str]:
+    canonical = dict(values)
+    exam_name = str(canonical.get("Exam", "")).strip()
+    year = str(canonical.get("Year", "")).strip()
+    exam_match = re.match(r"^(.*)-(\d{4})$", exam_name)
+    if exam_match and not year:
+        year = exam_match.group(2)
+    if year:
+        if not re.fullmatch(r"\d{4}", year):
+            raise ValueError("Year must be a four-digit number")
+        exam_name = re.sub(r"-\d{4}$", "", exam_name).strip()
+        canonical["Exam"] = "{}-{}".format(exam_name, year)
+    canonical["Year"] = year
+    return canonical
+
+
+def _derive_school_shortcut(school_name):
+    ignored_words = {"a", "an", "and", "of", "the", "for"}
+    words = [
+        word
+        for word in re.findall(r"[A-Za-z0-9]+", str(school_name or "").strip())
+        if word.casefold() not in ignored_words
+    ]
+    return "".join(word[0].upper() for word in words)
+
+
+def _derive_group_shortcut(group_name):
+    return str(group_name or "").strip()[:3].upper()
+
+
+def _derive_exam_folder_name(exam_name):
+    name = re.sub(r"-\d{4}$", "", str(exam_name or "").strip())
+    slug = re.sub(r"[^\w]+", "-", name, flags=re.UNICODE).strip(" -")
+    return slug.lower()
+
+
 def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
+    values = _with_year_in_exam_name(values)
     missing = [
         key
         for key in ("School", "Class", "Shift", "Section", "Exam")
@@ -54,13 +91,26 @@ def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
 
     exam_root = Path(exams_dir)
     exam_root.mkdir(parents=True, exist_ok=True)
-    folder_parts = ["class{}".format(values["Class"])]
+    school_shortcut = str(values.get("School Shortcut", "")).strip()
+    if not school_shortcut:
+        school_shortcut = _derive_school_shortcut(values["School"])
+    school_shortcut = school_shortcut or "school"
+
+    exam_folder_name = _derive_exam_folder_name(values["Exam"])
+    year = str(values.get("Year", "")).strip()
+    short_year = year[-2:] if len(year) == 4 else year
+
+    folder_parts = [school_shortcut, exam_folder_name]
+    if short_year:
+        folder_parts.append(short_year)
+    folder_parts.append("c{}".format(values["Class"]))
+
     group = str(values.get("Group", "")).strip()
     if group:
-        folder_parts.append(group)
-    folder_parts.extend(
-        (values["Section"], values["Exam"], values["Shift"])
-    )
+        group_shortcut = _derive_group_shortcut(group)
+        if group_shortcut:
+            folder_parts.append(group_shortcut)
+    folder_parts.extend((values["Section"], values["Shift"]))
     base_name = _safe_folder_name("-".join(folder_parts))
     folder_name = base_name
     suffix = 2
@@ -71,7 +121,7 @@ def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
     exam_path = exam_root / folder_name
     exam_path.mkdir()
     try:
-        settings_path = exam_path / "settings.txt"
+        settings_path = exam_path / "settings.json"
         write_config(settings_path, values)
         settings = read_config(settings_path)
         create_workbooks(
@@ -80,6 +130,10 @@ def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
             mark_columns=settings["_Excel"],
             student_count=settings["_StudentCount"],
             optional_subjects=settings["_OptionalSubjects"],
+            workbook_names=load_subject_workbook_names(
+                settings["Class"],
+                settings.get("Group"),
+            ),
         )
     except Exception:
         shutil.rmtree(exam_path, ignore_errors=True)
@@ -88,13 +142,15 @@ def create_exam(values: Dict[str, str], exams_dir=EXAMS_DIR) -> Path:
 
 
 def update_exam(exam_path, values: Dict[str, str]) -> Optional[Path]:
+    values = _with_year_in_exam_name(values)
     exam_path = Path(exam_path)
-    settings_path = exam_path / "settings.txt"
+    settings_path = exam_path / "settings.json"
+    legacy_settings_path = exam_path / "settings.txt"
     try:
         old_settings = read_config(settings_path)
     except (FileNotFoundError, ValueError):
         old_settings = {}
-    staged_settings_path = exam_path / ".settings.pending"
+    staged_settings_path = exam_path / ".settings.pending.json"
     archive_path = None
     try:
         write_config(staged_settings_path, values)
@@ -114,6 +170,10 @@ def update_exam(exam_path, values: Dict[str, str]) -> Optional[Path]:
                 mark_columns=new_settings["_Excel"],
                 student_count=new_settings["_StudentCount"],
                 optional_subjects=new_settings["_OptionalSubjects"],
+                workbook_names=load_subject_workbook_names(
+                    new_settings["Class"],
+                    new_settings.get("Group"),
+                ),
             )
 
         staged_settings_path.replace(settings_path)
@@ -131,7 +191,11 @@ def list_exams(exams_dir=EXAMS_DIR) -> List[Path]:
         (
             path
             for path in exam_root.iterdir()
-            if path.is_dir() and (path / "settings.txt").is_file()
+            if path.is_dir()
+            and (
+                (path / "settings.json").is_file()
+                or (path / "settings.txt").is_file()
+            )
         ),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
@@ -146,7 +210,11 @@ def list_archived_exams(exams_dir=EXAMS_DIR) -> List[Path]:
         (
             path
             for path in archive_root.iterdir()
-            if path.is_dir() and (path / "settings.txt").is_file()
+            if path.is_dir()
+            and (
+                (path / "settings.json").is_file()
+                or (path / "settings.txt").is_file()
+            )
         ),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
@@ -169,7 +237,10 @@ def archive_exam(exam_path, exams_dir=EXAMS_DIR) -> Path:
         source.parent != exam_root
         or source == exam_root / ARCHIVED_DIRECTORY
         or not source.is_dir()
-        or not (source / "settings.txt").is_file()
+        or not (
+            (source / "settings.json").is_file()
+            or (source / "settings.txt").is_file()
+        )
     ):
         raise ValueError("Select an active exam to archive.")
 
@@ -186,7 +257,10 @@ def restore_exam(exam_path, exams_dir=EXAMS_DIR) -> Path:
     if (
         source.parent != archive_root
         or not source.is_dir()
-        or not (source / "settings.txt").is_file()
+        or not (
+            (source / "settings.json").is_file()
+            or (source / "settings.txt").is_file()
+        )
     ):
         raise ValueError("Select an archived exam to restore.")
 
@@ -208,7 +282,10 @@ def delete_exam(exam_path, exams_dir=EXAMS_DIR) -> Path:
         or source == exam_root
         or source == archive_root
         or not source.is_dir()
-        or not (source / "settings.txt").is_file()
+        or not (
+            (source / "settings.json").is_file()
+            or (source / "settings.txt").is_file()
+        )
     ):
         raise ValueError("Select an active or archived exam to delete.")
 

@@ -89,6 +89,40 @@ class PdfReportTests(unittest.TestCase):
             with self.subTest(subject=subject):
                 self.assertEqual(_display_subject(subject), subject.upper())
 
+    def test_mark_sheet_uses_distribution_subject_names(self):
+        subject = "Physical Education, Health Science and Sports"
+        with tempfile.TemporaryDirectory() as directory:
+            path = create_mark_sheet_docx(
+                roll=1,
+                name="Student Example",
+                section="A",
+                school="Kurigram High School",
+                exam="Annual",
+                subjects=[subject],
+                marks=[50],
+                gps=[""],
+                gpa=0,
+                position=1,
+                total_marks=50,
+                class_name="10",
+                output_dir=directory,
+                components={subject: [("CA", 50)]},
+                subject_display_names={
+                    subject: "Phy. Edu. Health Sci. & Sports",
+                },
+            )
+            marks_table = Document(str(path)).tables[2]
+            row = next(
+                row.cells
+                for row in marks_table.rows
+                if row.cells[0].text == "PHY. EDU. HEALTH SCI. & SPORTS"
+            )
+
+            self.assertEqual(
+                row[0].text,
+                "PHY. EDU. HEALTH SCI. & SPORTS",
+            )
+
     def test_docx_matches_sample_structure_and_preserves_input_marks(self):
         with tempfile.TemporaryDirectory() as directory:
             path = self.create_document(directory)

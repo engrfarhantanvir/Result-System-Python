@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pandas as pd
 from docx import Document
+from openpyxl import load_workbook
 
 from config import read_config, write_config
 from excel_store import create_workbooks
@@ -28,10 +29,161 @@ class FakeWordPdfConverter:
 
 
 class ResultEngineTests(unittest.TestCase):
+    def test_individual_component_pass_is_optional_and_applies_to_each_paper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings_path = root / "settings.json"
+            values = {
+                "School": "Test School",
+                "Class": "10",
+                "Group": "Science",
+                "Shift": "Morning",
+                "Section": "A",
+                "Exam": "Annual",
+                "Number of Students": "2",
+                "Subjects": "Bangla",
+                "Excel": (
+                    "1st Paper CQ,1st Paper MCQ,2nd Paper CQ,2nd Paper MCQ"
+                ),
+                "Totals": "200",
+                "4th Subjects": "",
+                "Individual Component Pass Required": True,
+            }
+            write_config(settings_path, values)
+            data_dir = root / "data"
+            create_workbooks(
+                data_dir=data_dir,
+                subjects=["Bangla"],
+                mark_columns=[
+                    "1st Paper CQ,1st Paper MCQ,2nd Paper CQ,2nd Paper MCQ"
+                ],
+                student_count=2,
+            )
+            pd.DataFrame({
+                "Roll": [1, 2],
+                "Name": ["Below Threshold", "At Threshold"],
+            }).to_excel(data_dir / "names.xlsx", index=False)
+            pd.DataFrame({
+                "Roll": [1, 2],
+                "1st Paper CQ": [70, 70],
+                "1st Paper MCQ": [9, 10],
+                "2nd Paper CQ": [70, 70],
+                "2nd Paper MCQ": [30, 30],
+            }).to_excel(data_dir / "bangla.xlsx", index=False)
+
+            calculate_results(
+                settings=read_config(settings_path),
+                generate_pdfs=False,
+                data_dir=data_dir,
+                output_dir=root / "enabled-results",
+            )
+
+            enabled_result = pd.read_excel(
+                root / "enabled-results" / "result_sheet.xlsx",
+                header=None,
+            )
+            enabled_headers = enabled_result.iloc[0].tolist()
+            self.assertEqual(
+                enabled_result.iloc[1, enabled_headers.index("GPA")],
+                "0.00",
+            )
+            self.assertEqual(
+                enabled_result.iloc[2, enabled_headers.index("GPA")],
+                "5.00",
+            )
+
+            values["Individual Component Pass Required"] = False
+            write_config(settings_path, values)
+            calculate_results(
+                settings=read_config(settings_path),
+                generate_pdfs=False,
+                data_dir=data_dir,
+                output_dir=root / "disabled-results",
+            )
+
+            disabled_result = pd.read_excel(
+                root / "disabled-results" / "result_sheet.xlsx",
+                header=None,
+            )
+            disabled_headers = disabled_result.iloc[0].tolist()
+            self.assertEqual(
+                disabled_result.iloc[1, disabled_headers.index("GPA")],
+                "5.00",
+            )
+
+    def test_individual_component_pass_applies_to_written_and_practical_marks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings_path = root / "settings.json"
+            write_config(
+                settings_path,
+                {
+                    "School": "Test School",
+                    "Class": "10",
+                    "Group": "Science",
+                    "Shift": "Morning",
+                    "Section": "A",
+                    "Exam": "Annual",
+                    "Number of Students": "4",
+                    "Subjects": "Physics",
+                    "Excel": "written,mcq,practical",
+                    "Totals": "100",
+                    "4th Subjects": "",
+                    "Individual Component Pass Required": True,
+                },
+            )
+            data_dir = root / "data"
+            create_workbooks(
+                data_dir=data_dir,
+                subjects=["Physics"],
+                mark_columns=["written,mcq,practical"],
+                student_count=4,
+            )
+            pd.DataFrame({
+                "Roll": [1, 2, 3, 4],
+                "Name": ["Written Fail", "MCQ Fail", "Practical Fail", "Pass"],
+            }).to_excel(data_dir / "names.xlsx", index=False)
+            pd.DataFrame({
+                "Roll": [1, 2, 3, 4],
+                "written": [16, 50, 50, 17],
+                "mcq": [8, 7, 25, 8],
+                "practical": [25, 25, 7, 8],
+            }).to_excel(data_dir / "physics.xlsx", index=False)
+
+            calculate_results(
+                settings=read_config(settings_path),
+                generate_pdfs=False,
+                data_dir=data_dir,
+                output_dir=root / "results",
+            )
+
+            result = pd.read_excel(
+                root / "results" / "result_sheet.xlsx",
+                header=None,
+            )
+            headers = result.iloc[0].tolist()
+            self.assertEqual(result.iloc[1, headers.index("Physics")], 49)
+            self.assertEqual(
+                result.iloc[1:, headers.index("GPA")].tolist(),
+                ["0.00", "0.00", "0.00", "1.00"],
+            )
+            self.assertEqual(
+                result.iloc[1:, headers.index("Pass/Fail")].tolist(),
+                ["Fail", "Fail", "Fail", "Pass"],
+            )
+            workbook = load_workbook(root / "results" / "result_sheet.xlsx")
+            worksheet = workbook.active
+            result_table = worksheet.tables["ResultTable"]
+            self.assertEqual(result_table.ref, "A1:G5")
+            self.assertEqual(
+                result_table.tableStyleInfo.name,
+                "TableStyleMedium2",
+            )
+
     def test_optional_subject_can_differ_per_student(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            settings_path = root / "settings.txt"
+            settings_path = root / "settings.json"
             write_config(
                 settings_path,
                 {
@@ -111,7 +263,7 @@ class ResultEngineTests(unittest.TestCase):
     def test_paper_marks_display_separately_and_combine_for_subject_gpa(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            settings_path = root / "settings.txt"
+            settings_path = root / "settings.json"
             write_config(
                 settings_path,
                 {
@@ -171,11 +323,11 @@ class ResultEngineTests(unittest.TestCase):
             self.assertEqual(student[headers.index("Bangla 1st Paper CQ")], 70)
             self.assertEqual(student[headers.index("Bangla 2nd Paper MCQ")], 10)
             self.assertEqual(student[headers.index("Bangla Total")], 160)
-            self.assertEqual(student[headers.index("Bangla GPA")], "5.00")
+            self.assertNotIn("Bangla GPA", headers)
             self.assertEqual(student[headers.index("English 1st Paper Written")], 80)
             self.assertEqual(student[headers.index("English 2nd Paper Written")], 70)
             self.assertEqual(student[headers.index("English Total")], 150)
-            self.assertEqual(student[headers.index("English GPA")], "4.00")
+            self.assertNotIn("English GPA", headers)
             self.assertEqual(student[headers.index("Total")], 310)
 
             self.assertEqual(len(FakeWordPdfConverter.documents), 1)
@@ -193,7 +345,7 @@ class ResultEngineTests(unittest.TestCase):
     def test_half_yearly_source_marks_match_sample_and_total(self):
         root = Path(__file__).resolve().parents[1]
         exam_path = root / "exams" / "class10-science-a-half-yearly-morning"
-        settings = read_config(exam_path / "settings.txt")
+        settings = read_config(exam_path / "settings.json")
         settings["Group"] = "Science"
         settings["School Address"] = "College Para, Kurigram"
 
@@ -210,8 +362,8 @@ class ResultEngineTests(unittest.TestCase):
             result = pd.read_excel(output_path / "result_sheet.xlsx", header=None)
             headers = result.iloc[0].tolist()
             self.assertEqual(result.iloc[1, headers.index("Total")], 947)
-            self.assertIn("Bangladesh and Global Studies", headers)
-            self.assertIn("Information and Communication Technology (ICT)", headers)
+            self.assertIn("Bangladesh & Global Studies", headers)
+            self.assertIn("ICT", headers)
 
             marks_table = FakeWordPdfConverter.documents[0].tables[2]
             header_table = FakeWordPdfConverter.documents[0].tables[0]
@@ -226,9 +378,11 @@ class ResultEngineTests(unittest.TestCase):
                 for row in marks_table.rows
             }
             self.assertIn(
-                "PHYSICAL EDUCATION, HEALTH SCIENCE AND SPORTS",
+                "PHY. EDU. HEALTH SCI. & SPORTS",
                 row_by_subject,
             )
+            self.assertIn("BANGLADESH & GLOBAL STUDIES", row_by_subject)
+            self.assertIn("ICT", row_by_subject)
             self.assertEqual(row_by_subject["BANGLA 1ST PAPER"][2].text, "51")
             self.assertEqual(row_by_subject["BANGLA 1ST PAPER"][3].text, "23")
             self.assertEqual(row_by_subject["BANGLA 2ND PAPER"][2].text, "55")

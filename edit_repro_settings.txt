@@ -1,3 +1,0 @@
-Subjects=Bangla,Physics,Mathematics
-Excel=1st Paper CQ,1st Paper MCQ,2nd Paper CQ,2nd Paper MCQ/written,mcq,practical/written,mcq
-Totals=200,100,100

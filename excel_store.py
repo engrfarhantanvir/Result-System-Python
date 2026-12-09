@@ -52,7 +52,9 @@ def _legacy_subject_filename(subject: str) -> str:
     return subject.strip().replace(" ", "_").lower() + ".xlsx"
 
 
-def subject_filename(subject: str) -> str:
+def subject_filename(subject: str, distribution_name: str = None) -> str:
+    if distribution_name is not None and str(distribution_name).strip():
+        return str(distribution_name).strip() + ".xlsx"
     if subject.strip().casefold() in _RELIGION_SUBJECTS:
         return "religion.xlsx"
     return _legacy_subject_filename(subject)
@@ -72,22 +74,44 @@ def _normalize_mark_frame_columns(frame):
     return frame.rename(columns=normalized_columns)
 
 
-def _subject_workbook_path(data_path: Path, subject: str) -> Path:
-    workbook_path = data_path / subject_filename(subject)
+def _subject_workbook_path(
+    data_path: Path,
+    subject: str,
+    workbook_names: Dict[str, str] = None,
+) -> Path:
+    distribution_name = (workbook_names or {}).get(subject)
+    workbook_path = data_path / subject_filename(subject, distribution_name)
     if workbook_path.exists():
         return workbook_path
 
+    if distribution_name:
+        normalized_distribution_path = (
+            data_path / _legacy_subject_filename(distribution_name)
+        )
+        if normalized_distribution_path.exists():
+            return normalized_distribution_path
+
+    legacy_path = data_path / subject_filename(subject)
+    if legacy_path.exists():
+        return legacy_path
+
     if subject.strip().casefold() in _RELIGION_SUBJECTS:
-        legacy_path = data_path / _legacy_subject_filename(subject)
-        if legacy_path.exists():
-            return legacy_path
+        individual_religion_path = data_path / _legacy_subject_filename(subject)
+        if individual_religion_path.exists():
+            return individual_religion_path
     return workbook_path
 
 
-def _validate_unique_subject_workbooks(subjects: List[str]) -> None:
+def _validate_unique_subject_workbooks(
+    subjects: List[str],
+    workbook_names: Dict[str, str] = None,
+) -> None:
     filenames = {}
     for subject in subjects:
-        filename = subject_filename(subject)
+        filename = subject_filename(
+            subject,
+            (workbook_names or {}).get(subject),
+        )
         if filename in filenames:
             raise ValueError(
                 "Subjects {} and {} use the same mark input workbook {}".format(
@@ -140,12 +164,13 @@ def create_workbooks(
     mark_columns: List[str] = None,
     student_count: int = None,
     optional_subjects: List[str] = None,
+    workbook_names: Dict[str, str] = None,
 ) -> None:
     if subjects is None or mark_columns is None or student_count is None:
         raise ValueError("Subjects, mark columns, and student count are required")
     if len(subjects) != len(mark_columns):
         raise ValueError("Subject count must match mark-column count")
-    _validate_unique_subject_workbooks(subjects)
+    _validate_unique_subject_workbooks(subjects, workbook_names)
     optional_subjects = optional_subjects or []
     unknown_optional = sorted(set(optional_subjects) - set(subjects))
     if unknown_optional:
@@ -166,7 +191,10 @@ def create_workbooks(
         display_columns = [_display_mark_column(column) for column in columns]
         frame = pd.DataFrame(columns=["Roll"] + display_columns)
         frame["Roll"] = rolls
-        destination = data_path / subject_filename(subject)
+        destination = data_path / subject_filename(
+            subject,
+            (workbook_names or {}).get(subject),
+        )
         if not destination.exists():
             frame.to_excel(destination, index=False)
         _apply_mark_validation(destination, columns, student_count)
@@ -188,10 +216,11 @@ def update_workbooks(
     mark_columns: List[str],
     student_count: int,
     optional_subjects: List[str],
+    workbook_names: Dict[str, str] = None,
 ) -> Optional[Path]:
     if len(subjects) != len(mark_columns):
         raise ValueError("Subject count must match mark-column count")
-    _validate_unique_subject_workbooks(subjects)
+    _validate_unique_subject_workbooks(subjects, workbook_names)
     if student_count <= 0:
         raise ValueError("Student count must be greater than zero")
     unknown_optional = sorted(set(optional_subjects) - set(subjects))
@@ -250,8 +279,15 @@ def update_workbooks(
         columns = [column.strip() for column in column_string.split(",") if column.strip()]
         if not columns:
             raise ValueError("Subject {} has no mark columns".format(subject))
-        workbook_path = data_path / subject_filename(subject)
-        source_path = _subject_workbook_path(data_path, subject)
+        workbook_path = data_path / subject_filename(
+            subject,
+            (workbook_names or {}).get(subject),
+        )
+        source_path = _subject_workbook_path(
+            data_path,
+            subject,
+            workbook_names,
+        )
         if source_path != workbook_path:
             legacy_paths_to_remove.add(source_path)
         old_frame = pd.read_excel(source_path) if source_path.exists() else pd.DataFrame()
@@ -374,6 +410,7 @@ def update_workbooks(
 def read_workbooks(
     data_dir=DATA_DIR,
     subjects: List[str] = None,
+    workbook_names: Dict[str, str] = None,
 ) -> Dict[str, pd.DataFrame]:
     if subjects is None:
         raise ValueError("Subjects are required")
@@ -385,7 +422,7 @@ def read_workbooks(
     frames = {"names": pd.read_excel(names_path)}
     resolved_paths = {}
     for subject in subjects:
-        path = _subject_workbook_path(data_path, subject)
+        path = _subject_workbook_path(data_path, subject, workbook_names)
         if path in resolved_paths:
             raise ValueError(
                 "Subjects {} and {} use the same mark input workbook {}".format(
@@ -408,6 +445,7 @@ def entry_status(
     totals: List[str] = None,
     student_count: int = None,
     optional_subjects: List[str] = None,
+    workbook_names: Dict[str, str] = None,
 ) -> List[str]:
     if subjects is None:
         raise ValueError("Subjects are required")
@@ -421,7 +459,7 @@ def entry_status(
         totals = [None] * len(subjects)
 
     for subject, column_string, total in zip(subjects, mark_columns, totals):
-        path = _subject_workbook_path(data_path, subject)
+        path = _subject_workbook_path(data_path, subject, workbook_names)
         if not path.exists():
             response.append("Missing workbook for " + subject)
             continue

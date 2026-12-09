@@ -31,6 +31,112 @@ class ExcelStoreTests(unittest.TestCase):
             "physical_education,_health_science_and_sports.xlsx",
         )
 
+    def test_subject_workbook_name_uses_exact_distribution_name_when_given(self):
+        self.assertEqual(
+            subject_filename(
+                "Physical Education, Health Science and Sports",
+                "Phy. Edu. Health Sci. & Sports",
+            ),
+            "Phy. Edu. Health Sci. & Sports.xlsx",
+        )
+
+    def test_create_and_status_use_distribution_name_and_read_legacy_name(self):
+        subject = "Physical Education, Health Science and Sports"
+        workbook_names = {subject: "Phy. Edu. Health Sci. & Sports"}
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            create_workbooks(
+                data_dir=data_dir,
+                subjects=[subject],
+                mark_columns=["CA"],
+                student_count=1,
+                workbook_names=workbook_names,
+            )
+
+            exact_path = data_dir / "Phy. Edu. Health Sci. & Sports.xlsx"
+            self.assertTrue(exact_path.exists())
+            self.assertFalse(
+                (data_dir / "physical_education,_health_science_and_sports.xlsx").exists()
+            )
+            status = entry_status(
+                data_dir=data_dir,
+                subjects=[subject],
+                mark_columns=["CA"],
+                totals=["50"],
+                student_count=1,
+                workbook_names=workbook_names,
+            )
+            self.assertIn("missing mark in row 2", status[0])
+
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            create_workbooks(
+                data_dir=data_dir,
+                subjects=[subject],
+                mark_columns=["CA"],
+                student_count=1,
+            )
+            status = entry_status(
+                data_dir=data_dir,
+                subjects=[subject],
+                mark_columns=["CA"],
+                totals=["50"],
+                student_count=1,
+                workbook_names=workbook_names,
+            )
+            self.assertIn("missing mark in row 2", status[0])
+
+    def test_update_migrates_legacy_subject_filename_and_keeps_marks(self):
+        subject = "Physical Education, Health Science and Sports"
+        workbook_names = {subject: "Phy. Edu. Health Sci. & Sports"}
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            legacy_path = data_dir / subject_filename(subject)
+            pd.DataFrame({"Roll": [1], "CA": [42]}).to_excel(
+                legacy_path,
+                index=False,
+            )
+
+            update_workbooks(
+                data_dir=data_dir,
+                subjects=[subject],
+                mark_columns=["CA"],
+                student_count=1,
+                optional_subjects=[],
+                workbook_names=workbook_names,
+            )
+
+            exact_path = data_dir / "Phy. Edu. Health Sci. & Sports.xlsx"
+            self.assertTrue(exact_path.exists())
+            self.assertFalse(legacy_path.exists())
+            frame = read_workbooks(
+                data_dir,
+                subjects=[subject],
+                workbook_names=workbook_names,
+            )[subject]
+            self.assertEqual(frame.loc[0, "CA"], 42)
+
+    def test_status_finds_normalized_distribution_filename(self):
+        subject = "Physical Education, Health Science and Sports"
+        workbook_names = {subject: "Phy. Edu. Health Sci. & Sports"}
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            pd.DataFrame({"Roll": [1], "CA": [42]}).to_excel(
+                data_dir / "phy._edu._health_sci._&_sports.xlsx",
+                index=False,
+            )
+
+            status = entry_status(
+                data_dir=data_dir,
+                subjects=[subject],
+                mark_columns=["CA"],
+                totals=["50"],
+                student_count=1,
+                workbook_names=workbook_names,
+            )
+
+            self.assertTrue(status[0].startswith("All data is present in"))
+
     def test_create_workbooks_names_religion_input_file_religion(self):
         with tempfile.TemporaryDirectory() as directory:
             data_dir = Path(directory)

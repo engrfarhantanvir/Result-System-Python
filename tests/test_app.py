@@ -1,7 +1,10 @@
 import unittest
 
+from config import load_subject_display_map
+
 from app import (
     _data_check_item,
+    _exam_subject_display_name,
     capitalize_mark_column_initials,
     combine_paper_columns,
     _collapse_religion_subjects,
@@ -9,10 +12,88 @@ from app import (
     load_subject_map,
     setup_subject_configuration,
     split_paper_columns,
+    combine_exam_name_and_year,
+    split_exam_name_and_year,
+    derive_school_shortcut,
+    derive_group_shortcut,
+    derive_exam_folder_name,
+    display_subject_name,
+    exam_year,
 )
 
 
 class AppTests(unittest.TestCase):
+    def test_exam_year_uses_saved_year_or_exam_name(self):
+        self.assertEqual(
+            exam_year({"Year": "2026"}, "Annual"),
+            "2026",
+        )
+        self.assertEqual(
+            exam_year({}, "Annual-2026"),
+            "2026",
+        )
+
+    def test_religion_subject_names_are_displayed_as_religion(self):
+        religion_subjects = (
+            "Islam and Moral Education",
+            "Hindu Religion and Moral Education",
+            "Buddhist Religion and Moral Education",
+            "Christian Religion and Moral Education",
+        )
+        for subject in religion_subjects:
+            self.assertEqual(display_subject_name(subject), "Religion")
+        self.assertEqual(display_subject_name("Physics"), "Physics")
+
+    def test_exam_subject_display_uses_distribution_name(self):
+        display_names = {
+            "Physical Education, Health Science and Sports": (
+                "Phy. Edu. Health Sci. & Sports"
+            )
+        }
+        self.assertEqual(
+            _exam_subject_display_name(
+                "Physical Education, Health Science and Sports",
+                display_names,
+            ),
+            "Phy. Edu. Health Sci. & Sports",
+        )
+        self.assertEqual(
+            _exam_subject_display_name("Physics", display_names),
+            "Physics",
+        )
+
+    def test_shortcut_helpers(self):
+        self.assertEqual(
+            derive_school_shortcut("Kurigram High School"),
+            "KHS",
+        )
+        self.assertEqual(derive_group_shortcut("Science"), "SCI")
+        self.assertEqual(derive_exam_folder_name("Half Yearly"), "half-yearly")
+        self.assertEqual(
+            derive_exam_folder_name("Half Yearly-2026"),
+            "half-yearly",
+        )
+
+    def test_exam_name_is_combined_with_year(self):
+        self.assertEqual(
+            combine_exam_name_and_year("Half Yearly", "2026"),
+            "Half Yearly-2026",
+        )
+        self.assertEqual(
+            combine_exam_name_and_year("Half Yearly-2025", "2026"),
+            "Half Yearly-2026",
+        )
+
+    def test_exam_name_and_year_can_be_split(self):
+        self.assertEqual(
+            split_exam_name_and_year("Half Yearly-2026"),
+            ("Half Yearly", "2026"),
+        )
+        self.assertEqual(
+            split_exam_name_and_year("Half Yearly", ""),
+            ("Half Yearly", ""),
+        )
+
     def test_data_check_item_separates_status_from_details(self):
         self.assertEqual(
             _data_check_item("All data is present in Career Education"),
@@ -21,6 +102,19 @@ class AppTests(unittest.TestCase):
         self.assertEqual(
             _data_check_item("Names: 4th subject is not configured in row 2"),
             ("Names", "4th subject is not configured in row 2", False),
+        )
+
+    def test_data_check_item_uses_distribution_subject_name(self):
+        self.assertEqual(
+            _data_check_item(
+                "Physical Education, Health Science and Sports: missing mark in row 2",
+                {
+                    "Physical Education, Health Science and Sports": (
+                        "Phy. Edu. Health Sci. & Sports"
+                    )
+                },
+            ),
+            ("Phy. Edu. Health Sci. & Sports", "missing mark in row 2", False),
         )
 
     def test_mark_column_display_capitalizes_initials_without_changing_acronyms(self):
@@ -90,6 +184,13 @@ class AppTests(unittest.TestCase):
                 is_fourth_subject=True,
             ),
             "☐ 127 Biology (4th Subject)",
+        )
+
+    def test_subject_picker_label_uses_mark_distribution_name(self):
+        subject_name = load_subject_display_map("10", "Science")["147"]
+        self.assertEqual(
+            _subject_picker_label("147", subject_name, False),
+            "☐ 147 Phy. Edu. Health Sci. & Sports",
         )
 
     def test_bangla_paper_columns_are_split_and_combined(self):

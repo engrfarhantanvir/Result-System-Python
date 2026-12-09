@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import tkinter as tk
 from datetime import datetime
@@ -9,10 +10,13 @@ import ttkbootstrap as ttkb
 
 from config import (
     GROUP_OPTIONS,
+    canonical_subject_name,
     get_subject_distribution,
     group_options,
     load_fourth_subject_map,
     load_mark_distribution,
+    load_subject_display_map,
+    load_subject_workbook_names,
     load_subject_map as load_distribution_subject_map,
     read_config,
 )
@@ -56,6 +60,16 @@ def _is_religion_subject(subject):
     return str(subject).strip().casefold() in {
         name.casefold() for name in _RELIGION_SUBJECTS
     }
+
+
+def display_subject_name(subject):
+    if _is_religion_subject(subject):
+        return "Religion"
+    return canonical_subject_name(subject)
+
+
+def _exam_subject_display_name(subject, subject_display_names):
+    return subject_display_names.get(subject, display_subject_name(subject))
 
 
 def _collapse_religion_subjects(code_to_name, preferred_subject=None):
@@ -104,17 +118,77 @@ def _subject_picker_label(code, subject, selected, is_fourth_subject=False):
     return mark + label
 
 
-def _data_check_item(message):
+def split_exam_name_and_year(exam_name, stored_year=""):
+    name = str(exam_name or "").strip()
+    year = str(stored_year or "").strip()
+    match = re.match(r"^(.*)-(\d{4})$", name)
+    if match:
+        name = match.group(1).strip()
+        if not year:
+            year = match.group(2)
+    return name, year
+
+
+def exam_year(settings, exam_name=""):
+    year = str(settings.get("Year", "")).strip()
+    if re.fullmatch(r"\d{4}", year):
+        return year
+    _name, name_year = split_exam_name_and_year(exam_name)
+    return name_year
+
+
+def combine_exam_name_and_year(exam_name, year):
+    name = str(exam_name or "").strip()
+    year = str(year or "").strip()
+    name = re.sub(r"-\d{4}$", "", name).strip()
+    if not name:
+        return ""
+    return "{}-{}".format(name, year) if year else name
+
+
+def derive_school_shortcut(school_name):
+    ignored_words = {"a", "an", "and", "of", "the", "for"}
+    words = [
+        word
+        for word in re.findall(r"[A-Za-z0-9]+", str(school_name or "").strip())
+        if word.casefold() not in ignored_words
+    ]
+    if not words:
+        return ""
+    return "".join(word[0].upper() for word in words)
+
+
+def derive_group_shortcut(group_name):
+    return str(group_name or "").strip()[:3].upper()
+
+
+def derive_exam_folder_name(exam_name):
+    name = str(exam_name or "").strip()
+    name = re.sub(r"-\d{4}$", "", name).strip()
+    slug = re.sub(r"[^\w]+", "-", name, flags=re.UNICODE).strip(" -")
+    return slug.lower()
+
+
+def _data_check_item(message, subject_display_names=None):
     complete_prefix = "All data is present in "
     missing_prefix = "Missing workbook for "
     if message.startswith(complete_prefix):
-        return message[len(complete_prefix):], "All required entries are present.", True
-    if message.startswith(missing_prefix):
-        return message[len(missing_prefix):], "Workbook is missing.", False
-    if ": " in message:
+        subject = message[len(complete_prefix):]
+        detail = "All required entries are present."
+        is_complete = True
+    elif message.startswith(missing_prefix):
+        subject = message[len(missing_prefix):]
+        detail = "Workbook is missing."
+        is_complete = False
+    elif ": " in message:
         subject, detail = message.split(": ", 1)
-        return subject, detail, False
-    return "Data check unavailable", message, False
+        is_complete = False
+    else:
+        subject = "Data check unavailable"
+        detail = message
+        is_complete = False
+    display_names = subject_display_names or {}
+    return display_names.get(subject, subject), detail, is_complete
 
 
 def load_subject_map(class_name, group=None):
@@ -598,7 +672,7 @@ class ResultSystemApp:
 
     def exam_label(self, exam_path):
         try:
-            settings = read_config(exam_path / "settings.txt")
+            settings = read_config(exam_path / "settings.json")
             return "{} | Class {} | {} | Section {}".format(
                 settings["Exam"],
                 settings["Class"],
@@ -612,7 +686,7 @@ class ResultSystemApp:
         if self.selected_exam_dir is None:
             raise ValueError("Create or select an exam first.")
         try:
-            settings = read_config(self.selected_exam_dir / "settings.txt")
+            settings = read_config(self.selected_exam_dir / "settings.json")
         except (FileNotFoundError, ValueError):
             settings = {
                 "School": "",
@@ -770,10 +844,22 @@ class ResultSystemApp:
                 anchor="w",
             ).grid(row=0, column=column, sticky="ew", padx=10)
             table.grid_columnconfigure(column, weight=1)
+        subject_display_names = load_subject_workbook_names(
+            settings["Class"],
+            settings.get("Group"),
+        )
         for row, (subject, columns, total) in enumerate(
             zip(settings["_Subjects"], settings["_Excel"], settings["_Totals"]), 1
         ):
-            values = (subject, capitalize_mark_column_initials(columns), total)
+            display_subject = _exam_subject_display_name(
+                subject,
+                subject_display_names,
+            )
+            values = (
+                display_subject,
+                capitalize_mark_column_initials(columns),
+                total,
+            )
             for column, value in enumerate(values):
                 tk.Label(
                     table,
@@ -838,10 +924,10 @@ class ResultSystemApp:
         scope.pack(side="left", padx=(0, 12))
         filter_vars = {
             key: tk.StringVar(value="All")
-            for key in ("Class", "Group", "Section", "Shift")
+            for key in ("Year", "Class", "Group", "Section", "Shift")
         }
         filter_boxes = {}
-        for key in ("Class", "Group", "Section", "Shift"):
+        for key in ("Year", "Class", "Group", "Section", "Shift"):
             tk.Label(
                 filter_row,
                 text=key,
@@ -1014,7 +1100,7 @@ class ResultSystemApp:
                 return
             exam_path, archived = record
             try:
-                settings = read_config(exam_path / "settings.txt")
+                settings = read_config(exam_path / "settings.json")
             except (OSError, ValueError):
                 settings = {}
             exam_name = settings.get("Exam", exam_path.name)
@@ -1151,14 +1237,16 @@ class ResultSystemApp:
             exam_records = []
             for exam_path, archived in candidates:
                 try:
-                    settings = read_config(exam_path / "settings.txt")
+                    settings = read_config(exam_path / "settings.json")
                 except (OSError, ValueError):
                     settings = {}
+                exam_name = settings.get("Exam", exam_path.name)
+                settings["Year"] = exam_year(settings, exam_name)
                 exam_records.append({
                     "path": exam_path,
                     "archived": archived,
                     "settings": settings,
-                    "exam": settings.get("Exam", exam_path.name),
+                    "exam": exam_name,
                 })
 
             for key, filter_box in filter_boxes.items():
@@ -1196,6 +1284,7 @@ class ResultSystemApp:
                         settings.get("Group", ""),
                         settings.get("Section", ""),
                         settings.get("Shift", ""),
+                        settings.get("Year", ""),
                     )
                 ).casefold()
                 if query and query not in searchable:
@@ -1389,7 +1478,7 @@ class ResultSystemApp:
             try:
                 if duplicating and source_exam_path is not None:
                     exam_path = source_exam_path
-                    existing_settings = read_config(exam_path / "settings.txt")
+                    existing_settings = read_config(exam_path / "settings.json")
                 else:
                     existing_settings, exam_path = self.current_exam()
             except Exception as error:
@@ -1431,6 +1520,12 @@ class ResultSystemApp:
         fields = {}
         for column in (1, 3, 9):
             exam_grid.grid_columnconfigure(column, weight=1)
+        existing_exam_name, existing_year = split_exam_name_and_year(
+            existing_settings.get("Exam", ""),
+            existing_settings.get("Year", ""),
+        )
+        if not existing_year:
+            existing_year = str(datetime.now().year)
         labels = [
             ("School", "School name", 0, 0, 4, 20),
             ("School Address", "School address", 0, 5, 4, 20),
@@ -1438,6 +1533,7 @@ class ResultSystemApp:
             ("Shift", "Shift", 1, 2, 1, 9),
             ("Section", "Section", 2, 2, 1, 9),
             ("Number of Students", "Student count", 2, 0, 1, 9),
+            ("Year", "Year", 2, 5, 1, 9),
         ]
         for key, label, row, column, columnspan, width in labels:
             tk.Label(
@@ -1448,7 +1544,12 @@ class ResultSystemApp:
                 font=("Segoe UI", 9),
             ).grid(row=row, column=column, sticky="w", padx=10, pady=5)
             entry = ttk.Entry(exam_grid, width=width)
-            entry.insert(0, existing_settings.get(key, ""))
+            if key == "Exam":
+                entry.insert(0, existing_exam_name)
+            elif key == "Year":
+                entry.insert(0, existing_year)
+            else:
+                entry.insert(0, existing_settings.get(key, ""))
             entry.grid(
                 row=row,
                 column=column + 1,
@@ -1501,6 +1602,49 @@ class ResultSystemApp:
             if not options or group_var.get() not in options:
                 group_var.set("")
 
+        individual_component_pass_var = tk.BooleanVar(
+            value=existing_settings.get("_RequireIndividualComponentPass", False)
+        )
+        individual_component_pass_text = (
+            "Require individual component pass "
+            "(each MCQ, written, or practical component must reach one-third)"
+        )
+        individual_component_pass_checkbutton = tk.Checkbutton(
+            exam_grid,
+            text=(
+                ("✓ " if individual_component_pass_var.get() else "☐ ")
+                + individual_component_pass_text
+            ),
+            variable=individual_component_pass_var,
+            indicatoron=False,
+            selectcolor=COLORS["teal"],
+            activebackground="#DDEEEF",
+            relief="flat",
+            anchor="w",
+            padx=10,
+            pady=8,
+            font=("Segoe UI", 9),
+            fg=COLORS["text"],
+            bg=COLORS["card"],
+            activeforeground=COLORS["text"],
+        )
+
+        def update_individual_component_pass_label():
+            mark = "✓ " if individual_component_pass_var.get() else "☐ "
+            individual_component_pass_checkbutton.configure(
+                text=mark + individual_component_pass_text
+            )
+
+        individual_component_pass_checkbutton.configure(
+            command=update_individual_component_pass_label
+        )
+        individual_component_pass_checkbutton.grid(
+            row=3,
+            column=0,
+            columnspan=10,
+            sticky="w",
+        )
+
         subject_card = tk.Frame(
             container,
             bg=COLORS["card"],
@@ -1551,6 +1695,10 @@ class ResultSystemApp:
                 widget.destroy()
             subject_check_vars.clear()
             code_to_name, _ = load_subject_map(class_var.get(), group_var.get())
+            subject_display_map = load_subject_display_map(
+                class_var.get(),
+                group_var.get(),
+            )
             fourth_subject_map = load_fourth_subject_map(
                 class_var.get(),
                 group_var.get(),
@@ -1577,6 +1725,7 @@ class ResultSystemApp:
             )
             for code in sorted(code_to_name):
                 subject = code_to_name[code]
+                subject_label = subject_display_map.get(code, subject)
                 selected = subject in currently_selected or (
                     (editing or duplicating) and subject in existing_subjects
                 )
@@ -1587,7 +1736,7 @@ class ResultSystemApp:
                     subject_frame,
                     text=_subject_picker_label(
                         code,
-                        subject,
+                        subject_label,
                         selected,
                         is_fourth_subject,
                     ),
@@ -1609,7 +1758,7 @@ class ResultSystemApp:
                     subject_checkbox=subject_check,
                     subject_variable=subject_var,
                     code=code,
-                    subject=subject,
+                    subject=subject_label,
                     is_fourth_subject=is_fourth_subject,
                 ):
                     subject_checkbox.configure(
@@ -1662,11 +1811,7 @@ class ResultSystemApp:
             for detail_row, subject in enumerate(selected_subjects, 2):
                 tk.Label(
                     details_frame,
-                    text=(
-                        "Religion"
-                        if _is_religion_subject(subject)
-                        else subject
-                    ),
+                    text=display_subject_name(subject),
                     bg=COLORS["card"],
                     fg=COLORS["text"],
                     font=("Segoe UI", 8),
@@ -1725,6 +1870,7 @@ class ResultSystemApp:
                 "Exam": fields["Exam"].get().strip(),
                 "Shift": fields["Shift"].get().strip(),
                 "Section": fields["Section"].get().strip(),
+                "Year": fields["Year"].get().strip(),
             }
             missing = [label for label, value in required_fields.items() if not value]
             if missing:
@@ -1733,6 +1879,14 @@ class ResultSystemApp:
                     "Please complete: " + ", ".join(missing),
                 )
                 return
+            if not re.fullmatch(r"\d{4}", required_fields["Year"]):
+                messagebox.showerror(title, "Year must be a four-digit number.")
+                return
+
+            required_fields["Exam"] = combine_exam_name_and_year(
+                required_fields["Exam"],
+                required_fields["Year"],
+            )
 
             group = group_var.get().strip()
             if group_options(class_var.get()) and group not in GROUP_OPTIONS:
@@ -1791,16 +1945,21 @@ class ResultSystemApp:
             content = {
                 "School": required_fields["School"],
                 "School Address": fields["School Address"].get().strip(),
+                "School Shortcut": derive_school_shortcut(required_fields["School"]),
                 "Class": class_var.get(),
                 "Group": group,
                 "Shift": required_fields["Shift"],
                 "Section": required_fields["Section"],
                 "Exam": required_fields["Exam"],
+                "Year": required_fields["Year"],
                 "Number of Students": str(student_count),
                 "Subjects": "|".join(subjects),
                 "Excel": "/".join(mark_columns),
                 "Totals": ",".join(totals),
                 "4th Subjects": "|".join(optional_subjects),
+                "Individual Component Pass Required": (
+                    individual_component_pass_var.get()
+                ),
             }
             try:
                 if editing:
@@ -1860,8 +2019,13 @@ class ResultSystemApp:
         body.pack(fill="both", expand=True, padx=28, pady=(2, 4))
         exam_path = None
         settings = {}
+        workbook_names = {}
         try:
             settings, exam_path = self.current_exam()
+            workbook_names = load_subject_workbook_names(
+                settings["Class"],
+                settings.get("Group"),
+            )
             messages = entry_status(
                 data_dir=exam_path / "data",
                 subjects=settings["_Subjects"],
@@ -1869,11 +2033,15 @@ class ResultSystemApp:
                 totals=settings["_Totals"],
                 student_count=settings["_StudentCount"],
                 optional_subjects=settings["_OptionalSubjects"],
+                workbook_names=workbook_names,
             )
         except Exception as error:
             messages = [str(error)]
 
-        items = [_data_check_item(message) for message in messages]
+        items = [
+            _data_check_item(message, workbook_names)
+            for message in messages
+        ]
         complete = sum(is_complete for _title, _detail, is_complete in items)
         missing = len(items) - complete
         ready = bool(items) and missing == 0
@@ -2091,6 +2259,10 @@ class ResultSystemApp:
                     totals=settings["_Totals"],
                     student_count=settings["_StudentCount"],
                     optional_subjects=settings["_OptionalSubjects"],
+                    workbook_names=load_subject_workbook_names(
+                        settings["Class"],
+                        settings.get("Group"),
+                    ),
                 )
                 incomplete = [
                     message
