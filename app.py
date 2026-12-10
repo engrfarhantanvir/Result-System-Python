@@ -1,7 +1,9 @@
 import os
+import queue
 import re
 import subprocess
 import tkinter as tk
+import threading
 from datetime import datetime
 from tkinter import messagebox
 from tkinter import ttk
@@ -53,6 +55,8 @@ _RELIGION_SUBJECTS = {
     "Hindu Religion and Moral Education",
     "Buddhist Religion and Moral Education",
     "Christian Religion and Moral Education",
+    "Religion and Moral Education",
+    "Religion",
 }
 
 
@@ -69,7 +73,12 @@ def display_subject_name(subject):
 
 
 def _exam_subject_display_name(subject, subject_display_names):
-    return subject_display_names.get(subject, display_subject_name(subject))
+    mapped_name = subject_display_names.get(subject)
+    if _is_religion_subject(subject) or _is_religion_subject(mapped_name):
+        return "Religion"
+    if mapped_name is not None:
+        return mapped_name
+    return display_subject_name(subject)
 
 
 def _collapse_religion_subjects(code_to_name, preferred_subject=None):
@@ -188,7 +197,7 @@ def _data_check_item(message, subject_display_names=None):
         detail = message
         is_complete = False
     display_names = subject_display_names or {}
-    return display_names.get(subject, subject), detail, is_complete
+    return _exam_subject_display_name(subject, display_names), detail, is_complete
 
 
 def load_subject_map(class_name, group=None):
@@ -387,6 +396,16 @@ class ResultSystemApp:
             foreground=COLORS["text"],
             font=("Segoe UI", 10),
             padding=8,
+        )
+        style.configure(
+            "Calculation.Horizontal.TProgressbar",
+            background=COLORS["amber"],
+            foreground=COLORS["amber"],
+            troughcolor="#E8EEF3",
+            bordercolor=COLORS["navy"],
+            lightcolor="#D9A54A",
+            darkcolor="#9A651B",
+            thickness=12,
         )
 
         style.configure(
@@ -2243,55 +2262,123 @@ class ResultSystemApp:
 
         action = tk.Frame(intro, bg=COLORS["card"])
         action.pack(side="right", padx=(12, 0))
-        progress = ttk.Progressbar(action, mode="indeterminate", length=220)
+        progress_label = tk.Label(
+            action,
+            text="",
+            bg=COLORS["card"],
+            fg=COLORS["muted"],
+            font=("Segoe UI", 8),
+        )
+        progress = ttk.Progressbar(
+            action,
+            mode="determinate",
+            length=260,
+            style="Calculation.Horizontal.TProgressbar",
+        )
+
+        def finish_calculation(info=None, settings=None, exam_path=None, error=None):
+            if progress.winfo_exists():
+                progress.stop()
+                progress.pack_forget()
+                button.configure(state="normal")
+            if error is not None:
+                if progress.winfo_exists():
+                    progress_label.pack_forget()
+                    messagebox.showerror("Calculation", str(error))
+                    show_error(str(error))
+                return
+            if info is not None and settings is not None and exam_path is not None:
+                self.calculation_results[str(exam_path.resolve())] = (info, settings)
+                if progress.winfo_exists():
+                    progress_label.configure(
+                        text="Result Sheet Created Successfully.",
+                        fg=COLORS["emerald"],
+                    )
+                    show_results(info, settings)
+
+        def process_progress_events(events, poll=False):
+            try:
+                while True:
+                    event_type, payload = events.get_nowait()
+                    if event_type == "progress":
+                        completed, total, stage = payload
+                        if progress.winfo_exists():
+                            progress.configure(value=completed * 100 / total)
+                            if stage == "calculation":
+                                text = "Calculating {} of {} students".format(
+                                    completed,
+                                    total,
+                                )
+                            else:
+                                text = "Creating Mark Sheet {} of {} students".format(
+                                    completed,
+                                    total,
+                                )
+                            progress_label.configure(text=text, fg=COLORS["muted"])
+                    elif event_type == "done":
+                        finish_calculation(*payload)
+                        return
+                    elif event_type == "error":
+                        finish_calculation(error=payload)
+                        return
+            except queue.Empty:
+                pass
+            if poll and progress.winfo_exists():
+                self.root.after(100, lambda: process_progress_events(events, True))
 
         def calculate():
             button.configure(state="disabled")
+            progress.configure(value=0)
+            progress_label.configure(
+                text="Preparing calculation...",
+                fg=COLORS["muted"],
+            )
+            progress_label.pack(side="left", padx=(0, 8))
             progress.pack(side="left", padx=10)
-            progress.start(10)
             body.update_idletasks()
-            try:
-                settings, exam_path = self.current_exam()
-                messages = entry_status(
-                    data_dir=exam_path / "data",
-                    subjects=settings["_Subjects"],
-                    mark_columns=settings["_Excel"],
-                    totals=settings["_Totals"],
-                    student_count=settings["_StudentCount"],
-                    optional_subjects=settings["_OptionalSubjects"],
-                    workbook_names=load_subject_workbook_names(
-                        settings["Class"],
-                        settings.get("Group"),
-                    ),
-                )
-                incomplete = [
-                    message
-                    for message in messages
-                    if not message.startswith("All data is present")
-                ]
-                if incomplete:
-                    raise ValueError(
-                        "Complete the data check before calculation:\n"
-                        + "\n".join(incomplete)
+            events = queue.Queue()
+
+            def run_calculation():
+                try:
+                    settings, exam_path = self.current_exam()
+                    messages = entry_status(
+                        data_dir=exam_path / "data",
+                        subjects=settings["_Subjects"],
+                        mark_columns=settings["_Excel"],
+                        totals=settings["_Totals"],
+                        student_count=settings["_StudentCount"],
+                        optional_subjects=settings["_OptionalSubjects"],
+                        workbook_names=load_subject_workbook_names(
+                            settings["Class"],
+                            settings.get("Group"),
+                        ),
                     )
-                info = calculate_results(
-                    settings=settings,
-                    generate_pdfs=True,
-                    data_dir=exam_path / "data",
-                    output_dir=exam_path,
-                    mark_sheet_dir=exam_path / "mark_sheets",
-                )
-                progress.stop()
-                progress.pack_forget()
-                button.configure(state="normal")
-                self.calculation_results[str(exam_path.resolve())] = (info, settings)
-                show_results(info, settings)
-            except Exception as error:
-                progress.stop()
-                progress.pack_forget()
-                button.configure(state="normal")
-                messagebox.showerror("Calculation", str(error))
-                show_error(str(error))
+                    incomplete = [
+                        message
+                        for message in messages
+                        if not message.startswith("All data is present")
+                    ]
+                    if incomplete:
+                        raise ValueError(
+                            "Complete the data check before calculation:\n"
+                            + "\n".join(incomplete)
+                        )
+                    info = calculate_results(
+                        settings=settings,
+                        generate_pdfs=True,
+                        data_dir=exam_path / "data",
+                        output_dir=exam_path,
+                        mark_sheet_dir=exam_path / "mark_sheets",
+                        progress_callback=lambda completed, total, stage: events.put(
+                            ("progress", (completed, total, stage))
+                        ),
+                    )
+                    events.put(("done", (info, settings, exam_path, None)))
+                except Exception as error:
+                    events.put(("error", error))
+
+            threading.Thread(target=run_calculation, daemon=True).start()
+            process_progress_events(events, True)
 
         button = ttk.Button(
             action,
@@ -2299,7 +2386,7 @@ class ResultSystemApp:
             style="Primary.TButton",
             command=calculate,
         )
-        button.pack(side="left")
+        button.pack(side="right")
 
         result_area = tk.Frame(body, bg=COLORS["canvas"])
         result_area.pack(fill="both", expand=True)

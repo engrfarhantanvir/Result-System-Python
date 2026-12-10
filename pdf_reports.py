@@ -63,6 +63,9 @@ def _display_subject(subject, subject_display_names=None):
     value = (subject_display_names or {}).get(subject)
     if value is None:
         value = canonical_subject_name(subject)
+        return value.upper()
+    if canonical_subject_name(value) == "Religion":
+        return "RELIGION"
     return value.upper()
 
 
@@ -656,7 +659,7 @@ def create_mark_sheet_docx(
     )
     _append_summary_row(mark_table, "POSITION IN SHIFT:")
     _append_summary_row(mark_table, "POSITION IN CLASS:")
-
+    
     for subject in continuous_subjects:
         _append_mark_row(
             mark_table,

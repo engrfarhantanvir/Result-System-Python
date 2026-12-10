@@ -87,7 +87,8 @@ class PdfReportTests(unittest.TestCase):
             "Physical Education, Health Science and Sports",
         ):
             with self.subTest(subject=subject):
-                self.assertEqual(_display_subject(subject), subject.upper())
+                expected = "RELIGION" if subject == "Islam and Moral Education" else subject.upper()
+                self.assertEqual(_display_subject(subject), expected)
 
     def test_mark_sheet_uses_distribution_subject_names(self):
         subject = "Physical Education, Health Science and Sports"

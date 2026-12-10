@@ -35,6 +35,12 @@ def canonical_subject_name(subject: str) -> str:
         "history of bangladesh and world civilization": "History of Bangladesh and World Civilization",
         "history of bangladesh and world civil": "History of Bangladesh and World Civilization",
         "ict": "Information and Communication Technology (ICT)",
+        "religion": "Religion",
+        "religion and moral education": "Religion",
+        "islam and moral education": "Religion",
+        "hindu religion and moral education": "Religion",
+        "buddhist religion and moral education": "Religion",
+        "christian religion and moral education": "Religion",
     }
     return canonical_names.get(key, str(subject).strip())
 

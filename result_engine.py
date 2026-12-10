@@ -4,6 +4,9 @@ from typing import Dict, List
 
 import pandas as pd
 from openpyxl import load_workbook
+from openpyxl.styles import Alignment, Border, Font, Side
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.filters import AutoFilter, FilterColumn
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
 from config import (
@@ -34,11 +37,24 @@ def load_calculation_summary(result_sheet_path: Path) -> Dict[str, object]:
     if result_frame.empty:
         raise ValueError("The saved result sheet is empty.")
 
+    required_columns = ("Roll", "Name", "Total", "GPA", "Position")
+    header_row_index = next(
+        (
+            row_index
+            for row_index in range(min(len(result_frame), 3))
+            if set(required_columns).issubset({
+                str(value).strip()
+                for value in result_frame.iloc[row_index].tolist()
+                if not pd.isna(value)
+            })
+        ),
+        0,
+    )
+
     column_indexes = {
         str(value).strip(): index
-        for index, value in enumerate(result_frame.iloc[0].tolist())
+        for index, value in enumerate(result_frame.iloc[header_row_index].tolist())
     }
-    required_columns = ("Roll", "Name", "Total", "GPA", "Position")
     missing_columns = [
         column for column in required_columns if column not in column_indexes
     ]
@@ -51,7 +67,7 @@ def load_calculation_summary(result_sheet_path: Path) -> Dict[str, object]:
 
     students = []
     positions = {}
-    for row_index, row in result_frame.iloc[1:].iterrows():
+    for row_index, row in result_frame.iloc[header_row_index + 1:].iterrows():
         roll_value = row.iloc[column_indexes["Roll"]]
         if pd.isna(roll_value):
             continue
@@ -135,6 +151,7 @@ def calculate_results(
     data_dir=DATA_DIR,
     output_dir=Path("."),
     mark_sheet_dir=None,
+    progress_callback=None,
 ) -> Dict[str, object]:
     settings = settings or read_config()
     subjects = settings["_Subjects"]
@@ -193,28 +210,18 @@ def calculate_results(
             rows_by_roll[roll] = subject_row
         subject_rows[subject] = rows_by_roll
 
-    output_headers = ["Roll", "Name"]
+    academic_headers = []
+    continuous_headers = []
     for subject, column_string in zip(subjects, mark_groups):
-        if is_no_gpa_subject(subject):
-            continue
-        columns = [column.strip() for column in column_string.split(",") if column.strip()]
         header_subject = subject_display_names.get(
             subject,
             canonical_subject_name(subject),
         )
-        split_subject = (
-            subject.strip().casefold() in {"bangla", "english"}
-            and len(columns) > 1
-        )
-        if split_subject:
-            output_headers.extend(
-                "{} {}".format(header_subject, column) for column in columns
-            )
-            output_headers.extend(
-                ["{} Total".format(header_subject)]
-            )
-        else:
-            output_headers.append(header_subject)
+        if is_no_gpa_subject(subject):
+            continuous_headers.append(header_subject)
+            continue
+        academic_headers.append(header_subject)
+    output_headers = ["Roll", "Name"] + academic_headers + continuous_headers
     output_headers.extend(["Total", "GPA", "Position", "Pass/Fail"])
     output_rows = [output_headers]
     ranking_rows = []
@@ -242,6 +249,7 @@ def calculate_results(
         subject_gps = []
         subject_marks = []
         subject_output = []
+        continuous_output = []
         display_marks = []
         display_gps = []
         gpa_marks = []
@@ -349,6 +357,7 @@ def calculate_results(
             display_marks.append(sum(marks))
             if is_no_gpa_subject(subject):
                 display_gps.append("")
+                continuous_output.append(sum(marks))
                 continue
 
             calculated_mark = sum(marks)
@@ -365,15 +374,7 @@ def calculate_results(
             if subject == optional_subject:
                 gpa_optional_index = len(subject_gps) - 1
             display_gps.append(grade_name(subject_gp))
-            split_subject = (
-                subject.strip().casefold() in {"bangla", "english"}
-                and len(columns) > 1
-            )
-            if split_subject:
-                subject_output.extend(marks)
-                subject_output.append(sum(marks))
-            else:
-                subject_output.append(sum(marks))
+            subject_output.append(sum(marks))
 
         gpa = calculate_gpa(subject_gps, gpa_optional_index)
         ranking_rows.append((roll, gpa, sum(gpa_marks)))
@@ -391,10 +392,16 @@ def calculate_results(
         output_rows.append([
             roll,
             str(name).title(),
-        ] + subject_output + [
+        ] + subject_output + continuous_output + [
             sum(subject_marks),
             "{:.2f}".format(gpa),
         ])
+        if progress_callback is not None:
+            progress_callback(
+                row_index + 1,
+                configured_count,
+                "calculation",
+            )
 
     positions = merit_positions(ranking_rows)
     for row, detail in zip(output_rows[1:], student_details):
@@ -406,20 +413,108 @@ def calculate_results(
     result_frame.to_excel(result_sheet_path, index=False, header=False)
     workbook = load_workbook(result_sheet_path)
     worksheet = workbook.active
-    result_table = Table(displayName="ResultTable", ref=worksheet.dimensions)
+
+    caption_parts = [
+        settings.get("School", "").strip(),
+        settings.get("Exam", "").strip(),
+        "Class {}".format(settings["Class"]),
+    ]
+    if settings.get("Group"):
+        caption_parts.append(settings["Group"])
+    if settings.get("Shift"):
+        caption_parts.append(settings["Shift"])
+    if settings.get("Section"):
+        caption_parts.append("Section {}".format(settings["Section"]))
+    caption = " | ".join(part for part in caption_parts if part)
+
+    worksheet.insert_rows(1)
+    worksheet["A1"] = caption
+    worksheet.merge_cells(
+        start_row=1,
+        start_column=1,
+        end_row=1,
+        end_column=worksheet.max_column,
+    )
+    worksheet.freeze_panes = "A3"
+    worksheet.print_title_rows = "1:2"
+    worksheet.page_setup.orientation = worksheet.ORIENTATION_LANDSCAPE
+    worksheet.page_setup.paperSize = worksheet.PAPERSIZE_A4
+    worksheet.page_setup.fitToWidth = 1
+    worksheet.page_setup.fitToHeight = 0
+    worksheet.sheet_properties.pageSetUpPr.fitToPage = True
+    worksheet.page_margins.left = 0.25
+    worksheet.page_margins.right = 0.25
+    worksheet.page_margins.top = 0.75
+    worksheet.page_margins.bottom = 0.5
+
+    cell_border = Border(
+        left=Side(style="thin", color="B7C9D6"),
+        right=Side(style="thin", color="B7C9D6"),
+        top=Side(style="thin", color="B7C9D6"),
+        bottom=Side(style="thin", color="B7C9D6"),
+    )
+    for cell in worksheet[1]:
+        cell.font = Font(name="Arial Narrow", bold=True, size=14)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = cell_border
+
+    for cell in worksheet[2]:
+        cell.font = Font(name="Arial Narrow", size=10)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = cell_border
+
+    for row in worksheet.iter_rows(min_row=3, max_row=worksheet.max_row):
+        for cell in row:
+            cell.font = Font(name="Arial Narrow", size=10)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border = cell_border
+
+    worksheet.row_dimensions[1].height = 30
+    worksheet.row_dimensions[2].height = 42
+
+    for column_index in range(1, worksheet.max_column + 1):
+        column_letter = get_column_letter(column_index)
+        values = [
+            str(worksheet.cell(row=row_index, column=column_index).value or "")
+            for row_index in range(2, worksheet.max_row + 1)
+        ]
+        content_width = max((len(value) for value in values), default=0)
+        if column_index == 1:
+            width = max(7, min(9, content_width + 1))
+        elif column_index == 2:
+            width = max(12, min(18, content_width + 2))
+        else:
+            width = max(7, min(12, content_width + 1))
+        worksheet.column_dimensions[column_letter].width = width
+
+    table_ref = "A2:{}{}".format(
+        get_column_letter(worksheet.max_column),
+        worksheet.max_row,
+    )
+    result_table = Table(displayName="ResultTable", ref=table_ref)
+    result_table.autoFilter = AutoFilter(
+        ref=table_ref,
+        filterColumn=[
+            FilterColumn(colId=column_index, showButton=True)
+            for column_index in range(worksheet.max_column)
+        ],
+    )
     result_table.tableStyleInfo = TableStyleInfo(
-        name="TableStyleMedium2",
+        name="TableStyleLight1",
         showFirstColumn=False,
         showLastColumn=False,
-        showRowStripes=True,
+        showRowStripes=False,
         showColumnStripes=False,
     )
     worksheet.add_table(result_table)
+
     workbook.save(result_sheet_path)
 
     if generate_pdfs:
+        if progress_callback is not None:
+            progress_callback(0, configured_count, "mark_sheet")
         with WordPdfConverter() as converter:
-            for detail in student_details:
+            for index, detail in enumerate(student_details, 1):
                 generate_mark_sheet(
                     roll=detail["roll"],
                     name=detail["name"],
@@ -442,6 +537,11 @@ def calculate_results(
                     converter=converter,
                     subject_display_names=subject_display_names,
                 )
+                if progress_callback is not None:
+                    progress_callback(index, configured_count, "mark_sheet")
+
+    if progress_callback is not None:
+        progress_callback(configured_count, configured_count, "complete")
 
     gpa_values = [detail["gpa"] for detail in student_details]
     grade_distribution = {}

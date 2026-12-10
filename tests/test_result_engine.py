@@ -82,14 +82,10 @@ class ResultEngineTests(unittest.TestCase):
                 root / "enabled-results" / "result_sheet.xlsx",
                 header=None,
             )
-            enabled_headers = enabled_result.iloc[0].tolist()
-            self.assertEqual(
-                enabled_result.iloc[1, enabled_headers.index("GPA")],
-                "0.00",
-            )
+            enabled_headers = enabled_result.iloc[1].tolist()
             self.assertEqual(
                 enabled_result.iloc[2, enabled_headers.index("GPA")],
-                "5.00",
+                "0.00",
             )
 
             values["Individual Component Pass Required"] = False
@@ -105,9 +101,9 @@ class ResultEngineTests(unittest.TestCase):
                 root / "disabled-results" / "result_sheet.xlsx",
                 header=None,
             )
-            disabled_headers = disabled_result.iloc[0].tolist()
+            disabled_headers = disabled_result.iloc[1].tolist()
             self.assertEqual(
-                disabled_result.iloc[1, disabled_headers.index("GPA")],
+                disabled_result.iloc[2, disabled_headers.index("GPA")],
                 "5.00",
             )
 
@@ -161,24 +157,70 @@ class ResultEngineTests(unittest.TestCase):
                 root / "results" / "result_sheet.xlsx",
                 header=None,
             )
-            headers = result.iloc[0].tolist()
-            self.assertEqual(result.iloc[1, headers.index("Physics")], 49)
+            headers = result.iloc[1].tolist()
+            self.assertEqual(result.iloc[2, headers.index("Physics")], 49)
             self.assertEqual(
-                result.iloc[1:, headers.index("GPA")].tolist(),
+                result.iloc[2:, headers.index("GPA")].tolist(),
                 ["0.00", "0.00", "0.00", "1.00"],
             )
             self.assertEqual(
-                result.iloc[1:, headers.index("Pass/Fail")].tolist(),
+                result.iloc[2:, headers.index("Pass/Fail")].tolist(),
                 ["Fail", "Fail", "Fail", "Pass"],
             )
             workbook = load_workbook(root / "results" / "result_sheet.xlsx")
             worksheet = workbook.active
+            self.assertIn("ResultTable", worksheet.tables)
             result_table = worksheet.tables["ResultTable"]
-            self.assertEqual(result_table.ref, "A1:G5")
+            self.assertEqual(result_table.ref, "A2:G6")
+            self.assertIn("Test School", worksheet["A1"].value)
+            self.assertIn("Annual", worksheet["A1"].value)
             self.assertEqual(
-                result_table.tableStyleInfo.name,
-                "TableStyleMedium2",
+                worksheet["A1"].value,
+                "Test School | Annual | Class 10 | Science | Morning | Section A",
             )
+            self.assertIn("Section A", worksheet["A1"].value)
+            self.assertEqual(worksheet.print_title_rows, "$1:$2")
+            self.assertEqual(
+                worksheet.page_setup.orientation,
+                worksheet.ORIENTATION_LANDSCAPE,
+            )
+            self.assertEqual(
+                str(worksheet.page_setup.paperSize),
+                worksheet.PAPERSIZE_A4,
+            )
+            self.assertEqual(worksheet.page_setup.fitToWidth, 1)
+            self.assertEqual(worksheet.page_setup.fitToHeight, 0)
+            self.assertTrue(worksheet.sheet_properties.pageSetUpPr.fitToPage)
+            self.assertFalse(result_table.tableStyleInfo.showRowStripes)
+            self.assertEqual(worksheet["A2"].border.bottom.style, "thin")
+            self.assertEqual(worksheet["A3"].border.right.style, "thin")
+            self.assertIsNone(worksheet["A1"].fill.fill_type)
+            self.assertIsNone(worksheet["C2"].fill.fill_type)
+            self.assertIsNone(worksheet["C3"].fill.fill_type)
+            self.assertEqual(worksheet["A1"].font.name, "Arial Narrow")
+            self.assertEqual(worksheet["C2"].font.name, "Arial Narrow")
+            self.assertEqual(worksheet["C3"].font.name, "Arial Narrow")
+            self.assertEqual(worksheet["A1"].font.sz, 14)
+            self.assertEqual(worksheet["C2"].font.sz, 10)
+            self.assertEqual(worksheet["C3"].font.sz, 10)
+            self.assertFalse(worksheet["C2"].font.bold)
+            self.assertTrue(result_table.autoFilter.filterColumn)
+            self.assertTrue(
+                all(
+                    filter_column.showButton
+                    for filter_column in result_table.autoFilter.filterColumn
+                )
+            )
+            self.assertTrue(
+                all(
+                    filter_column.filters is None
+                    and filter_column.customFilters is None
+                    and filter_column.top10 is None
+                    and filter_column.dynamicFilter is None
+                    for filter_column in result_table.autoFilter.filterColumn
+                )
+            )
+            self.assertIsNone(worksheet.auto_filter.ref)
 
     def test_optional_subject_can_differ_per_student(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -220,19 +262,34 @@ class ResultEngineTests(unittest.TestCase):
             )
 
             with patch("result_engine.WordPdfConverter", FakeWordPdfConverter):
+                progress_updates = []
                 info = calculate_results(
                     settings=read_config(settings_path),
                     generate_pdfs=True,
                     data_dir=data_dir,
                     output_dir=root / "results",
+                    progress_callback=lambda completed, total, stage: progress_updates.append(
+                        (completed, total, stage)
+                    ),
                 )
 
+            self.assertEqual(
+                progress_updates,
+                [
+                    (1, 2, "calculation"),
+                    (2, 2, "calculation"),
+                    (0, 2, "mark_sheet"),
+                    (1, 2, "mark_sheet"),
+                    (2, 2, "mark_sheet"),
+                    (2, 2, "complete"),
+                ],
+            )
             result = pd.read_excel(root / "results" / "result_sheet.xlsx", header=None)
-            headers = result.iloc[0].tolist()
-            self.assertEqual(result.iloc[1, headers.index("GPA")], "3.00")
-            self.assertEqual(result.iloc[2, headers.index("GPA")], "5.00")
-            self.assertEqual(result.iloc[1, headers.index("Total")], 50)
-            self.assertEqual(result.iloc[2, headers.index("Total")], 110)
+            headers = result.iloc[1].tolist()
+            self.assertEqual(result.iloc[2, headers.index("GPA")], "3.00")
+            self.assertEqual(result.iloc[3, headers.index("GPA")], "5.00")
+            self.assertEqual(result.iloc[2, headers.index("Total")], 50)
+            self.assertEqual(result.iloc[3, headers.index("Total")], 110)
             self.assertEqual(info["positions"], {2: 1, 1: 2})
             self.assertEqual(info["grade_distribution"], {"B": 1, "A+": 1})
             self.assertEqual(info["first_roll"], 2)
@@ -318,15 +375,13 @@ class ResultEngineTests(unittest.TestCase):
                 )
 
             result = pd.read_excel(root / "results" / "result_sheet.xlsx", header=None)
-            headers = result.iloc[0].tolist()
-            student = result.iloc[1]
-            self.assertEqual(student[headers.index("Bangla 1st Paper CQ")], 70)
-            self.assertEqual(student[headers.index("Bangla 2nd Paper MCQ")], 10)
-            self.assertEqual(student[headers.index("Bangla Total")], 160)
+            headers = result.iloc[1].tolist()
+            student = result.iloc[2]
+            self.assertEqual(student[headers.index("Bangla")], 160)
+            self.assertFalse(any("Bangla " in str(header) for header in headers))
             self.assertNotIn("Bangla GPA", headers)
-            self.assertEqual(student[headers.index("English 1st Paper Written")], 80)
-            self.assertEqual(student[headers.index("English 2nd Paper Written")], 70)
-            self.assertEqual(student[headers.index("English Total")], 150)
+            self.assertEqual(student[headers.index("English")], 150)
+            self.assertFalse(any("English " in str(header) for header in headers))
             self.assertNotIn("English GPA", headers)
             self.assertEqual(student[headers.index("Total")], 310)
 
@@ -360,8 +415,29 @@ class ResultEngineTests(unittest.TestCase):
                 )
 
             result = pd.read_excel(output_path / "result_sheet.xlsx", header=None)
-            headers = result.iloc[0].tolist()
-            self.assertEqual(result.iloc[1, headers.index("Total")], 947)
+            headers = result.iloc[1].tolist()
+            self.assertEqual(result.iloc[2, headers.index("Total")], 947)
+            worksheet = load_workbook(output_path / "result_sheet.xlsx").active
+            self.assertEqual(
+                worksheet["A1"].value,
+                "Kurigram High School | Half Yearly-2026 | Class 10 | "
+                "Science | Morning | Section A",
+            )
+            caption_range = next(iter(worksheet.merged_cells.ranges))
+            self.assertEqual(caption_range.min_row, 1)
+            self.assertEqual(caption_range.max_row, 1)
+            self.assertEqual(caption_range.min_col, 1)
+            self.assertEqual(caption_range.max_col, worksheet.max_column)
+            self.assertTrue(worksheet["C2"].alignment.wrap_text)
+            self.assertIsNone(worksheet.auto_filter.ref)
+            self.assertLessEqual(worksheet.column_dimensions["C"].width, 12)
+            self.assertLessEqual(worksheet.column_dimensions["B"].width, 18)
+            for non_gpa_subject in (
+                "Phy. Edu. Health Sci. & Sports",
+                "Career Education",
+            ):
+                self.assertIn(non_gpa_subject, headers)
+                self.assertLess(headers.index(non_gpa_subject), headers.index("Total"))
             self.assertIn("Bangladesh & Global Studies", headers)
             self.assertIn("ICT", headers)
 

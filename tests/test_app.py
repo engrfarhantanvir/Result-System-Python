@@ -100,6 +100,12 @@ class AppTests(unittest.TestCase):
             ("Career Education", "All required entries are present.", True),
         )
         self.assertEqual(
+            _data_check_item(
+                "All data is present in Islam and Moral Education",
+            ),
+            ("Religion", "All required entries are present.", True),
+        )
+        self.assertEqual(
             _data_check_item("Names: 4th subject is not configured in row 2"),
             ("Names", "4th subject is not configured in row 2", False),
         )
